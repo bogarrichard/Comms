@@ -279,6 +279,50 @@ fn page_limit(page: &PageRequest) -> String {
     limit.clamp(1, 200).to_string()
 }
 
+/// Pages of 200 replies read for one thread (a bound, not a promise).
+const MAX_THREAD_PAGES: usize = 5;
+
+impl SlackProvider {
+    /// `chat.postMessage`, optionally inside the thread of `root`.
+    async fn post(
+        &self,
+        conversation: &RemoteId,
+        message: OutgoingMessage,
+        root: Option<&RemoteId>,
+    ) -> Result<RemoteMessage, ProviderError> {
+        // No retry here, whatever the error: the caller owns that decision.
+        let mut params = vec![
+            ("channel", conversation.as_str()),
+            ("text", message.text.as_str()),
+            // Without this Slack attributes the post to the *app*
+            // ("Comms", with an APP tag) instead of to you.
+            ("as_user", "true"),
+        ];
+        if let Some(root) = root {
+            params.push(("thread_ts", root.as_str()));
+        }
+        let posted: PostResponse = self.client.call("chat.postMessage", &params).await?;
+        let mut msg = posted.message.unwrap_or_else(|| SMessage {
+            ts: posted.ts.clone(),
+            user: None,
+            bot_id: None,
+            username: None,
+            text: message.text.clone(),
+            subtype: None,
+            thread_ts: root.map(|r| r.as_str().to_owned()),
+            edited: None,
+            files: Vec::new(),
+        });
+        msg.ts = posted.ts;
+        // Posting with a user token always speaks as that user.
+        let me = self.current_user().await?;
+        msg.user = Some(me.remote_id.as_str().to_owned());
+        self.message(msg).await.ok_or_else(|| {
+            ProviderError::InvalidResponse("chat.postMessage returned a bad timestamp".into())
+        })
+    }
+}
+
 #[async_trait]
 impl MessagingProvider for SlackProvider {
     fn kind(&self) -> ProviderKind {
@@ -292,6 +336,7 @@ impl MessagingProvider for SlackProvider {
             channels: true,
             edit_messages: true,
             delete_messages: true,
+            threads: true,
             ..Capabilities::default()
         }
     }
@@ -403,38 +448,46 @@ impl MessagingProvider for SlackProvider {
         conversation: &RemoteId,
         message: OutgoingMessage,
     ) -> Result<RemoteMessage, ProviderError> {
-        // No retry here, whatever the error: the caller owns that decision.
-        let posted: PostResponse = self
-            .client
-            .call(
-                "chat.postMessage",
-                &[
-                    ("channel", conversation.as_str()),
-                    ("text", &message.text),
-                    // Without this Slack attributes the post to the *app*
-                    // ("Comms", with an APP tag) instead of to you.
-                    ("as_user", "true"),
-                ],
-            )
-            .await?;
-        let mut msg = posted.message.unwrap_or_else(|| SMessage {
-            ts: posted.ts.clone(),
-            user: None,
-            bot_id: None,
-            username: None,
-            text: message.text.clone(),
-            subtype: None,
-            thread_ts: None,
-            edited: None,
-            files: Vec::new(),
-        });
-        msg.ts = posted.ts;
-        // Posting with a user token always speaks as that user.
-        let me = self.current_user().await?;
-        msg.user = Some(me.remote_id.as_str().to_owned());
-        self.message(msg).await.ok_or_else(|| {
-            ProviderError::InvalidResponse("chat.postMessage returned a bad timestamp".into())
-        })
+        self.post(conversation, message, None).await
+    }
+
+    async fn send_reply(
+        &self,
+        conversation: &RemoteId,
+        root: &RemoteId,
+        message: OutgoingMessage,
+    ) -> Result<RemoteMessage, ProviderError> {
+        self.post(conversation, message, Some(root)).await
+    }
+
+    async fn get_thread(
+        &self,
+        conversation: &RemoteId,
+        root: &RemoteId,
+    ) -> Result<Vec<RemoteMessage>, ProviderError> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_THREAD_PAGES {
+            let mut params = vec![
+                ("channel", conversation.as_str()),
+                ("ts", root.as_str()),
+                ("limit", "200"),
+            ];
+            if let Some(c) = cursor.as_deref() {
+                params.push(("cursor", c));
+            }
+            let page: History = self.client.call("conversations.replies", &params).await?;
+            for m in page.messages {
+                if let Some(m) = self.message(m).await {
+                    out.push(m);
+                }
+            }
+            cursor = next_cursor(page.response_metadata.as_ref());
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     async fn edit_message(

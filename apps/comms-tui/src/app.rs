@@ -159,6 +159,9 @@ pub struct App {
     /// Root message (remote id) of the thread shown in the thread pane;
     /// `None` = pane closed.
     pub thread: Option<RemoteId>,
+    /// The root and replies of the open thread, read from the cache (the
+    /// newest-messages view may not reach back to them).
+    pub thread_msgs: Vec<Message>,
     /// Set by the renderer: whether the rail is on screen (it needs width).
     pub rail_visible: bool,
     /// Workspace name from the provider (Slack `team.info`), when known.
@@ -213,6 +216,7 @@ impl App {
             quit: false,
             tick: 0,
             thread: None,
+            thread_msgs: Vec::new(),
             rail_visible: false,
             workspace: None,
             picker: None,
@@ -363,9 +367,11 @@ impl App {
     /// The root message of the open thread, if it is loaded.
     pub fn thread_root(&self) -> Option<&Message> {
         let root = self.thread.as_ref()?;
-        self.messages
+        let is_root = |m: &&Message| m.remote_id.as_ref() == Some(root);
+        self.thread_msgs
             .iter()
-            .find(|m| m.remote_id.as_ref() == Some(root))
+            .find(is_root)
+            .or_else(|| self.messages.iter().find(is_root))
     }
 
     /// The replies of the open thread, oldest first.
@@ -373,38 +379,83 @@ impl App {
         let Some(root) = &self.thread else {
             return vec![];
         };
-        self.messages
+        self.thread_msgs
             .iter()
             .filter(|m| m.reply_to.as_ref() == Some(root))
             .collect()
     }
 
-    fn toggle_thread(&mut self) {
+    /// Inner height of the message box for a pane `width` columns wide: one
+    /// line, growing while writing (up to six).
+    pub fn input_height(&mut self, width: u16) -> u16 {
+        if self.mode == Mode::Compose {
+            let (lines, _) = self.input.layout(width.saturating_sub(2) as usize);
+            (lines.len() as u16).clamp(1, 6)
+        } else {
+            1
+        }
+    }
+
+    /// Whether what is written goes into the open thread, not the channel.
+    pub fn replying(&self) -> bool {
+        self.thread.is_some() && self.handle.capabilities().threads
+    }
+
+    async fn refresh_thread(&mut self) {
+        match (&self.open, &self.thread) {
+            (Some(open), Some(root)) => {
+                if let Ok(m) = self.handle.thread_messages(open.id, root).await {
+                    self.thread_msgs = m;
+                }
+            }
+            _ => self.thread_msgs.clear(),
+        }
+    }
+
+    /// Show a thread: from the cache at once, then the server's replies.
+    async fn open_thread(&mut self, root: RemoteId) {
+        if let Some(open) = &self.open
+            && self.handle.capabilities().threads
+        {
+            self.handle.send(Command::LoadThread {
+                conversation: open.id,
+                root: root.clone(),
+            });
+        }
+        self.thread = Some(root);
+        self.refresh_thread().await;
+    }
+
+    async fn toggle_thread(&mut self) {
         if self.thread.take().is_some() {
+            self.thread_msgs.clear();
             return;
         }
-        // With a message selected, open that message's own thread.
+        // With a message selected, open its thread (or the one it replies in).
         if self.focus == Focus::Messages
-            && let Some(id) = self.cursor_message().and_then(|m| m.remote_id.clone())
+            && let Some(m) = self.cursor_message()
         {
-            if self
+            let Some(root) = m.reply_to.clone().or_else(|| m.remote_id.clone()) else {
+                return self.toast("Wait until the message is sent", false);
+            };
+            let has_replies = self
                 .messages
                 .iter()
-                .any(|r| r.reply_to.as_ref() == Some(&id))
-            {
-                self.thread = Some(id);
+                .any(|r| r.reply_to.as_ref() == Some(&root));
+            if has_replies || self.handle.capabilities().threads {
+                self.open_thread(root).await;
             } else {
                 self.toast("This message has no replies (] / [ browse threads)", false);
             }
             return;
         }
         match self.threads().pop() {
-            Some((root, _)) => self.thread = Some(root),
+            Some((root, _)) => self.open_thread(root).await,
             None => self.toast("No threads in this conversation", false),
         }
     }
 
-    fn step_thread(&mut self, delta: isize) {
+    async fn step_thread(&mut self, delta: isize) {
         let threads = self.threads();
         if threads.is_empty() {
             return self.toast("No threads in this conversation", false);
@@ -417,7 +468,8 @@ impl App {
             Some(i) => i.saturating_add_signed(delta).min(threads.len() - 1),
             None => threads.len() - 1,
         };
-        self.thread = Some(threads[next].0.clone());
+        let root = threads[next].0.clone();
+        self.open_thread(root).await;
     }
 
     fn rail_move(&mut self, delta: isize) {
@@ -487,6 +539,7 @@ impl App {
             self.reveal_cursor = self.scroll == 0;
         }
         self.has_older = self.handle.has_older(id).await.unwrap_or(false);
+        self.refresh_thread().await;
     }
 
     async fn open_selected(&mut self) {
@@ -501,6 +554,7 @@ impl App {
             self.messages.clear();
             self.cursor = None;
             self.thread = None;
+            self.thread_msgs.clear();
             self.view_limit = INITIAL_VIEW;
             self.loading_older = false;
         }
@@ -567,6 +621,20 @@ impl App {
                 }
             }
             AppEvent::Notice(n) => self.toast(n, true),
+            AppEvent::SyncCompleted {
+                conversation: Some(id),
+            } => {
+                // An open thread follows the conversation's polling.
+                if let (Some(open), Some(root)) = (&self.open, &self.thread)
+                    && open.id == id
+                    && self.handle.capabilities().threads
+                {
+                    self.handle.send(Command::LoadThread {
+                        conversation: id,
+                        root: root.clone(),
+                    });
+                }
+            }
             AppEvent::MessageSendStarted(_)
             | AppEvent::MessageSendSucceeded(_)
             | AppEvent::SyncCompleted { .. } => {}
@@ -720,10 +788,17 @@ impl App {
             return;
         }
         let text = self.input.take();
-        self.handle.send(Command::SendMessage {
-            conversation: open.id,
-            text,
-        });
+        match self.thread.clone().filter(|_| self.replying()) {
+            Some(root) => self.handle.send(Command::SendReply {
+                conversation: open.id,
+                root,
+                text,
+            }),
+            None => self.handle.send(Command::SendMessage {
+                conversation: open.id,
+                text,
+            }),
+        }
         self.scroll = 0;
     }
 
@@ -853,9 +928,9 @@ impl App {
                 self.toast("Refreshing…", false);
             }
             Action::LoadOlder => self.request_older(),
-            Action::Thread => self.toggle_thread(),
-            Action::NextThread => self.step_thread(1),
-            Action::PrevThread => self.step_thread(-1),
+            Action::Thread => self.toggle_thread().await,
+            Action::NextThread => self.step_thread(1).await,
+            Action::PrevThread => self.step_thread(-1).await,
             Action::Retry => {
                 let failed = self.messages.iter().rev().find(|m| {
                     m.is_mine && matches!(m.send_state, SendState::Failed | SendState::Uncertain)

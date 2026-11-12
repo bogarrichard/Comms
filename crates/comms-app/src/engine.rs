@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use chrono::Utc;
 use comms_domain::{
     Account, Conversation, ConversationId, ConversationKind, Message, MessageId, Participant,
-    SendState, blocks_to_plain_text,
+    RemoteId, SendState, blocks_to_plain_text,
 };
 use comms_provider_api::{
     ConversationClass, MessagingProvider, OutgoingMessage, PageRequest, ProviderError,
@@ -198,7 +198,17 @@ fn handle_command(inner: &Arc<Inner>, cmd: Command) {
             tokio::spawn(load_older(inner.clone(), id));
         }
         Command::SendMessage { conversation, text } => {
-            tokio::spawn(send_new(inner.clone(), conversation, text));
+            tokio::spawn(send_new(inner.clone(), conversation, text, None));
+        }
+        Command::SendReply {
+            conversation,
+            root,
+            text,
+        } => {
+            tokio::spawn(send_new(inner.clone(), conversation, text, Some(root)));
+        }
+        Command::LoadThread { conversation, root } => {
+            tokio::spawn(load_thread(inner.clone(), conversation, root));
         }
         Command::RetryMessage(id) => {
             tokio::spawn(retry(inner.clone(), id));
@@ -331,6 +341,29 @@ async fn store_page(
     conv: &Conversation,
     msgs: &[RemoteMessage],
 ) -> Result<(UpsertStats, usize), comms_storage::StoreError> {
+    let (stats, n) = upsert_only(inner, conv, msgs).await?;
+    if let Some(newest) = newest_first(msgs) {
+        let preview = blocks_to_plain_text(&newest.content);
+        inner
+            .store
+            .touch_conversation(
+                conv.id,
+                newest.timestamp,
+                &preview,
+                newest.sender.remote_id == inner.me.remote_id,
+            )
+            .await?;
+    }
+    Ok((stats, n))
+}
+
+/// Store messages without touching the conversation's activity or preview
+/// (thread replies are not "new activity" of the channel list).
+async fn upsert_only(
+    inner: &Inner,
+    conv: &Conversation,
+    msgs: &[RemoteMessage],
+) -> Result<(UpsertStats, usize), comms_storage::StoreError> {
     let visible: Vec<&RemoteMessage> = msgs.iter().filter(|m| !m.is_system).collect();
     let incoming: Vec<IncomingMessage<'_>> = visible
         .iter()
@@ -349,19 +382,28 @@ async fn store_page(
         .store
         .upsert_remote_messages(conv.id, &inner.me.remote_id, &incoming)
         .await?;
-    if let Some(newest) = newest_first(msgs) {
-        let preview = blocks_to_plain_text(&newest.content);
-        inner
-            .store
-            .touch_conversation(
-                conv.id,
-                newest.timestamp,
-                &preview,
-                newest.sender.remote_id == inner.me.remote_id,
-            )
-            .await?;
-    }
     Ok((stats, incoming.len()))
+}
+
+async fn load_thread(inner: Arc<Inner>, id: ConversationId, root: RemoteId) {
+    let conv = match inner.store.get_conversation(id).await {
+        Ok(Some(c)) => c,
+        _ => return,
+    };
+    let _busy = inner.busy();
+    match inner.provider.get_thread(&conv.remote_id, &root).await {
+        Ok(msgs) => match upsert_only(&inner, &conv, &msgs).await {
+            Ok((stats, _)) => {
+                inner.set_status(ConnectionStatus::Online);
+                if stats.inserted + stats.updated > 0 {
+                    inner.emit(AppEvent::MessagesUpdated(id));
+                }
+            }
+            Err(e) => inner.store_error("Could not save thread", e),
+        },
+        Err(ProviderError::Unsupported(_)) => {}
+        Err(e) => inner.report("Loading thread", &e),
+    }
 }
 
 /// Fetch the newest messages of a conversation into the cache. On the first
@@ -487,14 +529,25 @@ async fn load_older(inner: Arc<Inner>, id: ConversationId) {
 
 // ---------------------------------------------------------------------- sending
 
-async fn send_new(inner: Arc<Inner>, conversation: ConversationId, text: String) {
+async fn send_new(
+    inner: Arc<Inner>,
+    conversation: ConversationId,
+    text: String,
+    reply_to: Option<RemoteId>,
+) {
     let text = text.trim().to_owned();
     if text.is_empty() {
         return;
     }
     let local = match inner
         .store
-        .insert_pending(conversation, &inner.me, &text, Utc::now())
+        .insert_pending(
+            conversation,
+            &inner.me,
+            &text,
+            Utc::now(),
+            reply_to.as_ref(),
+        )
         .await
     {
         Ok(m) => m,
@@ -540,11 +593,17 @@ async fn deliver(inner: Arc<Inner>, local: Message) {
     };
     let text = blocks_to_plain_text(&local.content);
     let _busy = inner.busy();
-    match inner
-        .provider
-        .send_message(&conv.remote_id, OutgoingMessage { text })
-        .await
-    {
+    let outgoing = OutgoingMessage { text };
+    let result = match &local.reply_to {
+        Some(root) => {
+            inner
+                .provider
+                .send_reply(&conv.remote_id, root, outgoing)
+                .await
+        }
+        None => inner.provider.send_message(&conv.remote_id, outgoing).await,
+    };
+    match result {
         Ok(sent) => {
             if let Err(e) = inner
                 .store

@@ -168,7 +168,7 @@ async fn uncertain_local_message_is_adopted_not_duplicated() {
     let (store, _, conv) = setup().await;
     let now = Utc::now();
     let local = store
-        .insert_pending(conv, &me(), "see you  at 5", now)
+        .insert_pending(conv, &me(), "see you  at 5", now, None)
         .await
         .unwrap();
     store
@@ -201,7 +201,7 @@ async fn failed_message_is_never_adopted() {
     let (store, _, conv) = setup().await;
     let now = Utc::now();
     let local = store
-        .insert_pending(conv, &me(), "retry me", now)
+        .insert_pending(conv, &me(), "retry me", now, None)
         .await
         .unwrap();
     store
@@ -223,7 +223,10 @@ async fn failed_message_is_never_adopted() {
 async fn mark_sent_after_sync_adopted_it_drops_the_duplicate() {
     let (store, _, conv) = setup().await;
     let now = Utc::now();
-    let local = store.insert_pending(conv, &me(), "hi", now).await.unwrap();
+    let local = store
+        .insert_pending(conv, &me(), "hi", now, None)
+        .await
+        .unwrap();
     let rid = RemoteId::new("srv1");
     let content = vec![ContentBlock::paragraph("other text")];
     let o = other();
@@ -240,7 +243,7 @@ async fn mark_sent_after_sync_adopted_it_drops_the_duplicate() {
 async fn interrupted_sends_become_uncertain() {
     let (store, _, conv) = setup().await;
     store
-        .insert_pending(conv, &me(), "x", Utc::now())
+        .insert_pending(conv, &me(), "x", Utc::now(), None)
         .await
         .unwrap();
     assert_eq!(store.recover_interrupted_sends().await.unwrap(), 1);
@@ -394,7 +397,7 @@ async fn database_file_is_private_and_persists() {
 async fn wipe_removes_everything() {
     let (store, acct, conv) = setup().await;
     store
-        .insert_pending(conv, &me(), "x", Utc::now())
+        .insert_pending(conv, &me(), "x", Utc::now(), None)
         .await
         .unwrap();
     store.wipe().await.unwrap();
@@ -440,8 +443,31 @@ async fn first_account_and_get_message() {
         .unwrap();
     let conv = store.list_conversations(acct.id).await.unwrap().remove(0);
     let m = store
-        .insert_pending(conv.id, &me(), "yo", Utc::now())
+        .insert_pending(conv.id, &me(), "yo", Utc::now(), None)
         .await
         .unwrap();
     assert_eq!(store.get_message(m.id).await.unwrap().unwrap().id, m.id);
+}
+
+#[tokio::test]
+async fn a_pending_reply_keeps_its_root_and_belongs_to_that_thread_only() {
+    let (store, _, conv) = setup().await;
+    let root = RemoteId::new("r1");
+    let other = RemoteId::new("r2");
+    let local = store
+        .insert_pending(conv, &me(), "in thread", Utc::now(), Some(&root))
+        .await
+        .unwrap();
+    assert_eq!(local.reply_to.as_ref(), Some(&root));
+    store
+        .insert_pending(conv, &me(), "elsewhere", Utc::now(), Some(&other))
+        .await
+        .unwrap();
+    store
+        .insert_pending(conv, &me(), "plain", Utc::now(), None)
+        .await
+        .unwrap();
+    let thread = store.thread_messages(conv, &root).await.unwrap();
+    assert_eq!(thread.len(), 1);
+    assert_eq!(thread[0].id, local.id);
 }

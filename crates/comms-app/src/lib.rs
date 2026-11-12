@@ -9,7 +9,9 @@ mod engine;
 use std::sync::Arc;
 use std::time::Duration;
 
-use comms_domain::{Account, Conversation, ConversationId, Message, MessageId, Participant};
+use comms_domain::{
+    Account, Conversation, ConversationId, Message, MessageId, Participant, RemoteId,
+};
 use comms_provider_api::{Capabilities, MessagingProvider, ProviderError};
 use comms_storage::{Store, StoreError};
 use thiserror::Error;
@@ -53,6 +55,17 @@ pub enum Command {
     SendMessage {
         conversation: ConversationId,
         text: String,
+    },
+    /// Reply inside the thread of the message `root`.
+    SendReply {
+        conversation: ConversationId,
+        root: RemoteId,
+        text: String,
+    },
+    /// Fetch the replies of one thread into the cache.
+    LoadThread {
+        conversation: ConversationId,
+        root: RemoteId,
     },
     /// Send a `failed` or `uncertain` message again (explicit user action).
     RetryMessage(MessageId),
@@ -189,6 +202,15 @@ impl AppHandle {
     /// The newest `limit` cached messages, oldest first.
     pub async fn messages(&self, id: ConversationId, limit: u32) -> Result<Vec<Message>, AppError> {
         Ok(self.inner.store.recent_messages(id, limit).await?)
+    }
+
+    /// The root and replies of one thread from the cache, oldest first.
+    pub async fn thread_messages(
+        &self,
+        id: ConversationId,
+        root: &RemoteId,
+    ) -> Result<Vec<Message>, AppError> {
+        Ok(self.inner.store.thread_messages(id, root).await?)
     }
 
     /// Whether older messages can still be fetched from the provider.

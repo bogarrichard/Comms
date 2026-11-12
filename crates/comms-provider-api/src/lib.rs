@@ -133,6 +133,26 @@ pub trait MessagingProvider: Send + Sync {
         message: OutgoingMessage,
     ) -> Result<RemoteMessage, ProviderError>;
 
+    /// Every message of one thread (the root and its replies), any order.
+    /// Only providers with `Capabilities::threads` implement this.
+    async fn get_thread(
+        &self,
+        _conversation: &RemoteId,
+        _root: &RemoteId,
+    ) -> Result<Vec<RemoteMessage>, ProviderError> {
+        Err(ProviderError::Unsupported(Capability::Threads))
+    }
+
+    /// Reply inside the thread of `root`. Same no-retry rule as `send_message`.
+    async fn send_reply(
+        &self,
+        _conversation: &RemoteId,
+        _root: &RemoteId,
+        _message: OutgoingMessage,
+    ) -> Result<RemoteMessage, ProviderError> {
+        Err(ProviderError::Unsupported(Capability::Threads))
+    }
+
     async fn get_conversation(
         &self,
         _conversation: &RemoteId,

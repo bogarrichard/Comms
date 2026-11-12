@@ -87,7 +87,8 @@ With Slack the window looks like the Slack app: a **rail** on the far left (the 
 | Home / Activity / DMs / Channels | everything / conversations with unread messages / direct and group messages / channels (the number is how many conversations there have unread messages) |
 | `Ctrl+h` / `Ctrl+l` | move one panel left / right (chat, list, rail) |
 | `j` / `k` in the chat | select the next / previous message (a green bar marks it; `g` / `G` jump to the oldest / newest); the selection follows new messages while it is on the newest one |
-| `t` | with a message selected: open or close **its** thread; `]` / `[` browse the other threads |
+| `t` | with a message selected: open or close **its** thread (replies are loaded from Slack and refreshed while it is open); `]` / `[` browse the other threads |
+| `i` with a thread open | reply **in the thread** (the box says so); close the thread with `t` to write in the channel again |
 | `:` | command line: `:switch <app>`, `:refresh`, `:help`, `:q` (Tab completes) |
 | `]` / `[` | next / previous thread |
 

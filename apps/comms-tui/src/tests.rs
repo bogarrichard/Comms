@@ -597,13 +597,21 @@ async fn threads_can_be_stepped_and_are_reset_when_switching_conversation() {
         app.thread.is_none(),
         "thread pane closes with the conversation"
     );
+    // Slack can have replies the cache has not seen: `t` opens the thread of
+    // the selected message anyway, and it loads from the server.
+    app.on_key(key('t')).await;
+    assert!(app.thread.is_some());
+    let s = screen(&mut app, 120, 30);
+    assert!(s.contains("0 replies"), "{s}");
     app.on_key(key('t')).await;
     assert!(app.thread.is_none());
+    // Stepping needs threads the cache knows about.
+    app.on_key(key(']')).await;
     assert!(
         app.toast
             .as_ref()
-            .is_some_and(|t| t.text.contains("no replies")),
-        "a message without replies says so"
+            .is_some_and(|t| t.text.contains("No threads")),
+        "a conversation without threads says so"
     );
 }
 
@@ -837,4 +845,48 @@ async fn the_status_bar_shows_the_keys_that_work_where_you_are() {
     app.on_key(key('i')).await;
     let s = screen(&mut app, 120, 30);
     assert!(s.contains("Alt+Enter new line"), "{s}");
+}
+
+#[tokio::test]
+async fn writing_while_a_thread_is_open_replies_in_that_thread() {
+    let mut app = slack_app().await;
+    open_title(&mut app, "lab-notes").await;
+    select_threaded_message(&mut app).await;
+    app.on_key(key('t')).await;
+    let root = app.thread.clone().unwrap();
+    let before = app.thread_replies().len();
+
+    let s = screen(&mut app, 120, 30);
+    assert!(s.contains("to reply"), "{s}");
+    app.on_key(key('i')).await;
+    let s = screen(&mut app, 120, 30);
+    assert!(s.contains("Reply in thread"), "{s}");
+    type_str(&mut app, "thanks, all clear").await;
+    app.on_key(code(KeyCode::Enter)).await;
+    settle(&mut app, |a| a.thread_replies().len() == before + 1).await;
+
+    let last = app.thread_replies().pop().unwrap().clone();
+    assert_eq!(last.reply_to.as_ref(), Some(&root));
+    let s = screen(&mut app, 120, 30);
+    assert!(s.contains("thanks, all clear"), "{s}");
+}
+
+#[tokio::test]
+async fn closing_the_thread_pane_goes_back_to_writing_in_the_channel() {
+    let mut app = slack_app().await;
+    open_title(&mut app, "lab-notes").await;
+    select_threaded_message(&mut app).await;
+    app.on_key(key('t')).await;
+    app.on_key(key('t')).await;
+    assert!(!app.replying());
+    app.on_key(key('i')).await;
+    let s = screen(&mut app, 120, 30);
+    assert!(!s.contains("Reply in thread"), "{s}");
+}
+
+#[tokio::test]
+async fn providers_without_threads_never_reply_in_one() {
+    let mut app = demo_app().await;
+    app.on_key(code(KeyCode::Enter)).await;
+    assert!(!app.replying());
 }

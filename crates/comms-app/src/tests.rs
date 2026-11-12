@@ -593,3 +593,64 @@ async fn unauthorized_sets_auth_required() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_reply_is_sent_into_its_thread_and_stored_with_its_root() {
+    let provider = Arc::new(FakeProvider::demo_slack());
+    let (h, mut rx) = start(provider.clone()).await;
+    wait_for_conversations(&h, &mut rx, 6).await;
+    let c = conv_by_title(&h, "lab-notes").await;
+    h.send(Command::OpenConversation(c.id));
+    wait_for(&mut rx, |e| {
+        matches!(
+            e,
+            AppEvent::SyncCompleted {
+                conversation: Some(_)
+            }
+        )
+    })
+    .await;
+
+    let root = comms_domain::RemoteId::new("5.1");
+    h.send(Command::SendReply {
+        conversation: c.id,
+        root: root.clone(),
+        text: "thanks!".into(),
+    });
+    wait_for(&mut rx, |e| matches!(e, AppEvent::MessageSendSucceeded(_))).await;
+
+    let thread = h.thread_messages(c.id, &root).await.unwrap();
+    let last = thread.last().unwrap();
+    assert_eq!(comms_domain::blocks_to_plain_text(&last.content), "thanks!");
+    assert_eq!(last.reply_to.as_ref(), Some(&root));
+    assert_eq!(last.send_state, SendState::Sent);
+    // The server saw it as a reply, and a plain message stays out of the thread.
+    let on_server = provider.server_messages("C-notes");
+    assert!(on_server.iter().any(|m| m.reply_to.as_ref() == Some(&root)
+        && comms_domain::blocks_to_plain_text(&m.content) == "thanks!"));
+}
+
+#[tokio::test]
+async fn loading_a_thread_stores_its_replies_without_touching_the_channel_preview() {
+    let provider = Arc::new(FakeProvider::demo_slack());
+    let (h, mut rx) = start(provider.clone()).await;
+    wait_for_conversations(&h, &mut rx, 6).await;
+    let c = conv_by_title(&h, "lab-notes").await;
+    let before = h.conversation(c.id).await.unwrap().unwrap();
+    let root = comms_domain::RemoteId::new("5.1");
+    h.send(Command::LoadThread {
+        conversation: c.id,
+        root: root.clone(),
+    });
+    wait_for(&mut rx, |e| matches!(e, AppEvent::MessagesUpdated(_))).await;
+    let thread = h.thread_messages(c.id, &root).await.unwrap();
+    assert_eq!(thread.len(), 5, "root and four replies");
+    assert_eq!(
+        thread[0].remote_id.as_ref(),
+        Some(&root),
+        "the root comes first"
+    );
+    let after = h.conversation(c.id).await.unwrap().unwrap();
+    assert_eq!(before.last_activity, after.last_activity);
+    assert_eq!(before.preview, after.preview);
+}

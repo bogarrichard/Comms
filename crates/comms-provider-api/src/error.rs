@@ -14,6 +14,7 @@ pub enum Capability {
     Channels,
     Reactions,
     Presence,
+    Threads,
 }
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]

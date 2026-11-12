@@ -605,3 +605,116 @@ async fn a_refused_code_or_a_bot_only_answer_is_an_error() {
         .unwrap_err();
     assert!(matches!(err, ProviderError::InvalidResponse(_)), "{err}");
 }
+
+#[tokio::test]
+async fn a_reply_is_posted_into_the_thread_and_comes_back_as_a_reply() {
+    let (server, p) = setup().await;
+    answer(
+        &server,
+        "auth.test",
+        json!({"ok": true, "user_id": "U1", "user": "alice"}),
+    )
+    .await;
+    user(&server, "U1", "Alice").await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat.postMessage"))
+        .and(body_string_contains("thread_ts=1700000000.000100"))
+        .and(body_string_contains("as_user=true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true, "channel": "C1", "ts": "1700000009.000300"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let root = RemoteId::new("1700000000.000100");
+    let sent = p
+        .send_reply(
+            &RemoteId::new("C1"),
+            &root,
+            OutgoingMessage { text: "yes".into() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent.reply_to.as_ref(), Some(&root));
+}
+
+#[tokio::test]
+async fn plain_messages_carry_no_thread_timestamp() {
+    let (server, p) = setup().await;
+    answer(
+        &server,
+        "auth.test",
+        json!({"ok": true, "user_id": "U1", "user": "alice"}),
+    )
+    .await;
+    user(&server, "U1", "Alice").await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat.postMessage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true, "channel": "C1", "ts": "1700000009.000300"
+        })))
+        .mount(&server)
+        .await;
+    let sent = p
+        .send_message(&RemoteId::new("C1"), OutgoingMessage { text: "hi".into() })
+        .await
+        .unwrap();
+    assert!(sent.reply_to.is_none());
+    let bodies: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().ends_with("chat.postMessage"))
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(
+        bodies.iter().all(|b| !b.contains("thread_ts")),
+        "{bodies:?}"
+    );
+}
+
+#[tokio::test]
+async fn get_thread_reads_replies_page_by_page() {
+    let (server, p) = setup().await;
+    user(&server, "U1", "Alice").await;
+    let msg = |ts: &str, thread: &str, text: &str| json!({"ts": ts, "user": "U1", "text": text, "thread_ts": thread});
+    Mock::given(method("POST"))
+        .and(path("/api/conversations.replies"))
+        .and(body_string_contains("ts=1.0"))
+        .and(body_string_contains("channel=C1"))
+        .and(wiremock::matchers::body_string(
+            "channel=C1&ts=1.0&limit=200",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "messages": [msg("1.0", "1.0", "root"), msg("2.0", "1.0", "first")],
+            "response_metadata": {"next_cursor": "NEXT"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/conversations.replies"))
+        .and(body_string_contains("cursor=NEXT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "messages": [msg("3.0", "1.0", "second")],
+            "response_metadata": {"next_cursor": ""}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let got = p
+        .get_thread(&RemoteId::new("C1"), &RemoteId::new("1.0"))
+        .await
+        .unwrap();
+    let ids: Vec<&str> = got.iter().map(|m| m.remote_id.as_str()).collect();
+    assert_eq!(ids, ["1.0", "2.0", "3.0"]);
+    assert!(got[0].reply_to.is_none(), "the root is not a reply");
+    assert!(
+        got[1..]
+            .iter()
+            .all(|m| m.reply_to.as_ref().map(RemoteId::as_str) == Some("1.0"))
+    );
+}

@@ -71,7 +71,12 @@ fn draw_content(f: &mut Frame, app: &mut App, area: Rect) {
         draw_chat(f, app, chat);
         draw_thread(f, app, thread);
     } else {
-        draw_thread(f, app, area);
+        // The thread takes the chat's place but keeps a box to reply from.
+        let h = (app.input_height(area.width) + 2).min(area.height.saturating_sub(3).max(1));
+        let [thread, input] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(h)]).areas(area);
+        draw_thread(f, app, thread);
+        draw_input(f, app, input);
     }
 }
 
@@ -544,14 +549,7 @@ fn message_layout(
 
 fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
     let composing = app.mode == Mode::Compose;
-    let input_h = if composing {
-        let w = area.width.saturating_sub(2) as usize;
-        let (lines, _) = app.input.layout(w);
-        (lines.len() as u16 + 2).clamp(3, 8)
-    } else {
-        3
-    }
-    .min(area.height.saturating_sub(3).max(1));
+    let input_h = (app.input_height(area.width) + 2).min(area.height.saturating_sub(3).max(1));
     let [header, body, input] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
@@ -678,9 +676,22 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 
-    // Input
-    let title = if composing {
+    draw_input(f, app, input);
+}
+
+/// The message box under the chat (or under a thread that replaces it).
+fn draw_input(f: &mut Frame, app: &mut App, input: Rect) {
+    let composing = app.mode == Mode::Compose;
+    let title = if composing && app.replying() {
+        " Reply in thread — Enter: send · Esc: leave ".to_owned()
+    } else if composing {
         " Message — Enter: send · Alt+Enter: new line · Esc: leave ".to_owned()
+    } else if app.replying() {
+        format!(
+            " Press {} to reply · {} leaves the thread ",
+            app.keymap.labels(Action::Compose),
+            app.keymap.labels(Action::Thread)
+        )
     } else if app.open.is_some() {
         format!(" Press {} to write ", app.keymap.labels(Action::Compose))
     } else {

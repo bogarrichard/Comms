@@ -441,7 +441,8 @@ impl MessagingProvider for FakeProvider {
             direct_messages: true,
             group_conversations: true,
             channels: true,
-            threads: false,
+            // Only the Slack-flavoured demo has threads.
+            threads: self.kind == "slack",
             ..Capabilities::default()
         }
     }
@@ -493,6 +494,38 @@ impl MessagingProvider for FakeProvider {
         conversation: &RemoteId,
         message: OutgoingMessage,
     ) -> Result<RemoteMessage, ProviderError> {
+        self.send_impl(conversation, message, None).await
+    }
+
+    async fn send_reply(
+        &self,
+        conversation: &RemoteId,
+        root: &RemoteId,
+        message: OutgoingMessage,
+    ) -> Result<RemoteMessage, ProviderError> {
+        self.send_impl(conversation, message, Some(root)).await
+    }
+
+    async fn get_thread(
+        &self,
+        conversation: &RemoteId,
+        root: &RemoteId,
+    ) -> Result<Vec<RemoteMessage>, ProviderError> {
+        Ok(self
+            .server_messages(conversation.as_str())
+            .into_iter()
+            .filter(|m| &m.remote_id == root || m.reply_to.as_ref() == Some(root))
+            .collect())
+    }
+}
+
+impl FakeProvider {
+    async fn send_impl(
+        &self,
+        conversation: &RemoteId,
+        message: OutgoingMessage,
+        root: Option<&RemoteId>,
+    ) -> Result<RemoteMessage, ProviderError> {
         self.send_calls.fetch_add(1, Ordering::SeqCst);
         self.pause().await;
         let script = self.state.lock().expect("lock").send_scripts.pop_front();
@@ -503,7 +536,8 @@ impl MessagingProvider for FakeProvider {
             let mut st = self.state.lock().expect("lock");
             st.next_id += 1;
             let id = format!("srv-{}", st.next_id);
-            let msg = text_message(&id, &self.me, Utc::now(), &message.text);
+            let mut msg = text_message(&id, &self.me, Utc::now(), &message.text);
+            msg.reply_to = root.cloned();
             let State {
                 chats, channels, ..
             } = &mut *st;

@@ -476,6 +476,24 @@ impl Store {
         Ok(msgs)
     }
 
+    /// The root and the replies of one thread, oldest first.
+    pub async fn thread_messages(
+        &self,
+        id: ConversationId,
+        root: &RemoteId,
+    ) -> Result<Vec<Message>> {
+        let rows = sqlx::query(
+            "SELECT * FROM messages WHERE conversation_id = ?1
+               AND (remote_id = ?2 OR reply_to = ?2)
+             ORDER BY created_at ASC, id ASC",
+        )
+        .bind(id.to_string())
+        .bind(root.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(Self::message_from_row).collect()
+    }
+
     pub async fn message_count(&self, id: ConversationId) -> Result<i64> {
         let row = sqlx::query("SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?1")
             .bind(id.to_string())
@@ -615,14 +633,15 @@ impl Store {
         me: &Participant,
         text: &str,
         at: DateTime<Utc>,
+        reply_to: Option<&RemoteId>,
     ) -> Result<Message> {
         let content = vec![ContentBlock::paragraph(text)];
         let id = MessageId::new();
         sqlx::query(
             "INSERT INTO messages
                 (id, conversation_id, remote_id, sender_id, sender_name, is_mine, created_at,
-                 send_state, content_json, attachments_json, plain_text)
-             VALUES (?1,?2,NULL,?3,?4,1,?5,'pending',?6,'[]',?7)",
+                 send_state, content_json, attachments_json, plain_text, reply_to)
+             VALUES (?1,?2,NULL,?3,?4,1,?5,'pending',?6,'[]',?7,?8)",
         )
         .bind(id.to_string())
         .bind(conversation.to_string())
@@ -631,6 +650,7 @@ impl Store {
         .bind(ms(at))
         .bind(serde_json::to_string(&content).map_err(|e| StoreError::Corrupt(e.to_string()))?)
         .bind(text)
+        .bind(reply_to.map(RemoteId::as_str))
         .execute(&self.pool)
         .await?;
         Ok(Message {
@@ -644,7 +664,7 @@ impl Store {
             attachments: vec![],
             edited_at: None,
             deleted_at: None,
-            reply_to: None,
+            reply_to: reply_to.cloned(),
             send_state: SendState::Pending,
         })
     }
