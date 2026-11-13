@@ -5,6 +5,7 @@
 //! the network). Nothing here depends on Ratatui, Slint or a specific provider.
 
 mod engine;
+pub mod media;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -67,6 +68,12 @@ pub enum Command {
         conversation: ConversationId,
         root: RemoteId,
     },
+    /// Download attachment `index` of a message into a temporary file; the
+    /// answer is `AppEvent::AttachmentReady`.
+    OpenAttachment {
+        message: MessageId,
+        index: usize,
+    },
     /// Send a `failed` or `uncertain` message again (explicit user action).
     RetryMessage(MessageId),
 }
@@ -108,6 +115,11 @@ pub enum AppEvent {
         loaded: usize,
         reached_start: bool,
     },
+    /// An attachment was downloaded to `path`; hand it to a viewer.
+    AttachmentReady {
+        path: std::path::PathBuf,
+        name: String,
+    },
     /// A non-fatal problem to show to the user.
     Notice(String),
 }
@@ -145,6 +157,7 @@ impl AppHandle {
             }
         };
         store.recover_interrupted_sends().await?;
+        media::sweep_stale(&media::default_base());
         let (events, _) = broadcast::channel(512);
         let inner = Arc::new(engine::Inner::new(provider, store, account, config, events));
         let (tx, rx) = mpsc::unbounded_channel();
@@ -202,6 +215,11 @@ impl AppHandle {
     /// The newest `limit` cached messages, oldest first.
     pub async fn messages(&self, id: ConversationId, limit: u32) -> Result<Vec<Message>, AppError> {
         Ok(self.inner.store.recent_messages(id, limit).await?)
+    }
+
+    /// Remove the temporary files of opened attachments. Call at quit.
+    pub fn cleanup_media(&self) {
+        self.inner.media.cleanup();
     }
 
     /// The root and replies of one thread from the cache, oldest first.

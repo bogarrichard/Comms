@@ -27,7 +27,7 @@ Slack throttles apps that are distributed commercially without Marketplace appro
          "user": [
            "channels:read", "groups:read", "im:read", "mpim:read",
            "channels:history", "groups:history", "im:history", "mpim:history",
-           "users:read", "chat:write", "team:read"
+           "users:read", "chat:write", "team:read", "files:read"
          ]
        }
      },
@@ -42,7 +42,7 @@ Slack throttles apps that are distributed commercially without Marketplace appro
 
    Then skip to step 3. Otherwise, continue by hand:
 2. Under **OAuth & Permissions → User Token Scopes**, add:
-   `channels:read`, `groups:read`, `im:read`, `mpim:read`, `channels:history`, `groups:history`, `im:history`, `mpim:history`, `users:read`, `chat:write`, `team:read` (the last one is only for the workspace icon; Comms works without it).
+   `channels:read`, `groups:read`, `im:read`, `mpim:read`, `channels:history`, `groups:history`, `im:history`, `mpim:history`, `users:read`, `chat:write`, `team:read`, `files:read` (`team:read` is only for the workspace icon and `files:read` only for opening attachments; Comms works without them). After adding a scope to an existing app, reinstall it and paste the new token.
 3. Click **Install to Workspace** (or **Request to install**, if your workspace needs an admin to approve it) and allow it.
 
 ## 2. Get your token
@@ -89,7 +89,8 @@ With Slack the window looks like the Slack app: a **rail** on the far left (the 
 | `j` / `k` in the chat | select the next / previous message (a green bar marks it; `g` / `G` jump to the oldest / newest); the selection follows new messages while it is on the newest one |
 | `t` | with a message selected: open or close **its** thread (replies are loaded from Slack and refreshed while it is open); `]` / `[` browse the other threads |
 | `i` with a thread open | reply **in the thread** (the box says so); close the thread with `t` to write in the channel again |
-| `:` | command line: `:switch <app>`, `:refresh`, `:help`, `:q` (Tab completes) |
+| `x` | open the selected message's files and links (see below) |
+| `:` | command line: `:switch <app>`, `:open [N]`, `:refresh`, `:help`, `:q` (Tab completes) |
 | `]` / `[` | next / previous thread |
 
 The bar at the bottom always shows the keys that work in the panel you are in.
@@ -100,7 +101,21 @@ The workspace tile shows your workspace's own icon when the terminal can display
 
 Try it without a Slack account: `comms --demo-slack`.
 
-Not yet: replying inside a thread (the pane is read-only), and the real Slack provider does not load thread replies yet (`conversations.replies`), so threads are only populated in the demo for now. Without `team:read` (or a custom icon) the tile shows the first letter of the workspace name.
+Without `team:read` (or a custom icon) the tile shows the first letter of the workspace name.
+
+## Files and links
+
+Select a message (`j` / `k`); when it has files or links the bar at the bottom offers `x`. With one item `x` opens it at once, with several it lists them (`Enter` or `1`-`9` picks). `:open N` opens item number N directly.
+
+- **Links** open in your default browser. The list shows the real address, not just the text the message shows for it, so a link that says one thing and goes elsewhere is visible. Only `http` and `https` addresses are ever opened.
+- **Files** (needs `files:read`) are downloaded to a private temporary folder (mode `0700`, in `$XDG_RUNTIME_DIR` when it exists) and opened with your system's own program (`xdg-open` / `open`). Nothing is kept: the folder is removed when you quit, and folders a crash left behind are swept at the next start. Files over 100 MB are refused.
+- Your Slack token is sent only to `files.slack.com`, over HTTPS, and never follows a redirect to another host.
+
+Not yet: small inline previews of images and video thumbnails.
+
+## Replying in threads
+
+`t` on a message opens its thread; the replies come from Slack and refresh while the pane is open. While a thread is open, what you write is sent **as a reply in that thread** (the box says so). Close the thread with `t` to write in the channel again.
 
 ## Sign in through the browser
 

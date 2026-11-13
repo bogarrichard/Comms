@@ -133,6 +133,12 @@ pub trait MessagingProvider: Send + Sync {
         message: OutgoingMessage,
     ) -> Result<RemoteMessage, ProviderError>;
 
+    /// Download an attachment's bytes (at most `max_bytes`). The provider
+    /// decides whether `url` is one it may send credentials to.
+    async fn download_file(&self, _url: &str, _max_bytes: u64) -> Result<Vec<u8>, ProviderError> {
+        Err(ProviderError::Unsupported(Capability::Attachments))
+    }
+
     /// Every message of one thread (the root and its replies), any order.
     /// Only providers with `Capabilities::threads` implement this.
     async fn get_thread(

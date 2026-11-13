@@ -3,6 +3,7 @@
 mod app;
 mod input;
 mod keys;
+mod open;
 mod render;
 mod theme;
 mod ui;

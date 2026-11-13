@@ -23,9 +23,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use comms_domain::{
-    ContentBlock, ConversationKind, PageCursor, Participant, ProviderKind, RemoteId,
-};
+use comms_domain::{ConversationKind, PageCursor, Participant, ProviderKind, RemoteId};
 use comms_provider_api::{
     Capabilities, ConversationClass, MessagingProvider, OutgoingMessage, Page, PageRequest,
     ProviderError, RemoteConversation, RemoteMessage,
@@ -70,6 +68,7 @@ pub mod scopes {
         "users:read",
         "chat:write",
         "team:read",
+        "files:read",
     ];
 }
 
@@ -226,13 +225,12 @@ impl SlackProvider {
             let name = self.display_name(&id).await;
             names.insert(id, name);
         }
-        let mut content = mrkdwn::mrkdwn_to_blocks(&m.text, &names);
-        for file in &m.files {
-            content.push(ContentBlock::Unsupported {
-                kind: "file".to_owned(),
-                fallback: format!("[file: {}]", file.label()),
-            });
-        }
+        let content = mrkdwn::mrkdwn_to_blocks(&m.text, &names);
+        let attachments = m
+            .files
+            .iter()
+            .map(crate::model::SFile::attachment)
+            .collect();
 
         let sender = if let Some(user) = m.user.as_deref() {
             Participant {
@@ -252,7 +250,7 @@ impl SlackProvider {
             sender,
             timestamp,
             content,
-            attachments: Vec::new(),
+            attachments,
             edited_at: m.edited.as_ref().and_then(|e| parse_ts(&e.ts)),
             deleted_at: None,
             // Thread replies point at their parent; the parent points at itself.
@@ -336,6 +334,7 @@ impl MessagingProvider for SlackProvider {
             channels: true,
             edit_messages: true,
             delete_messages: true,
+            attachments: true,
             threads: true,
             ..Capabilities::default()
         }
@@ -458,6 +457,10 @@ impl MessagingProvider for SlackProvider {
         message: OutgoingMessage,
     ) -> Result<RemoteMessage, ProviderError> {
         self.post(conversation, message, Some(root)).await
+    }
+
+    async fn download_file(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, ProviderError> {
+        self.client.download(url, max_bytes).await
     }
 
     async fn get_thread(

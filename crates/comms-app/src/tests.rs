@@ -654,3 +654,86 @@ async fn loading_a_thread_stores_its_replies_without_touching_the_channel_previe
     assert_eq!(before.last_activity, after.last_activity);
     assert_eq!(before.preview, after.preview);
 }
+
+#[tokio::test]
+async fn an_attachment_is_downloaded_into_a_private_temp_file_that_cleanup_removes() {
+    let provider = Arc::new(FakeProvider::empty().with_kind("slack"));
+    let me = provider.me();
+    let mut msg = comms_testkit::text_message("1.0", &me, chrono::Utc::now(), "see file");
+    let mut att = comms_domain::Attachment::named(
+        "../../evil name.txt",
+        Some("https://files.example/doc".into()),
+    );
+    att.mime = Some("text/plain".into());
+    msg.attachments = vec![att];
+    provider.add_conversation(
+        comms_testkit::conversation("C1", comms_domain::ConversationKind::Channel, "files", None),
+        vec![msg],
+    );
+    let (h, mut rx) = start(provider).await;
+    wait_for_conversations(&h, &mut rx, 1).await;
+    let c = conv_by_title(&h, "files").await;
+    h.send(Command::OpenConversation(c.id));
+    wait_for(&mut rx, |e| matches!(e, AppEvent::MessagesUpdated(_))).await;
+    let id = h.messages(c.id, 10).await.unwrap()[0].id;
+
+    h.send(Command::OpenAttachment {
+        message: id,
+        index: 0,
+    });
+    let AppEvent::AttachmentReady { path, name } =
+        wait_for(&mut rx, |e| matches!(e, AppEvent::AttachmentReady { .. })).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        name, "../../evil name.txt",
+        "the shown name is the real one"
+    );
+    let file = path.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        file.ends_with("evil_name.txt") && !file.contains(".."),
+        "{file}"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"fake-bytes:https://files.example/doc"
+    );
+    let dir = path.parent().unwrap().to_owned();
+    assert!(
+        dir.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("comms-media-"),
+        "{dir:?}"
+    );
+    h.cleanup_media();
+    assert!(!path.exists() && !dir.exists());
+}
+
+#[tokio::test]
+async fn opening_an_attachment_the_service_cannot_download_says_so() {
+    let provider = Arc::new(FakeProvider::empty());
+    let me = provider.me();
+    let mut msg = comms_testkit::text_message("1.0", &me, chrono::Utc::now(), "x");
+    msg.attachments = vec![comms_domain::Attachment::named(
+        "a.txt",
+        Some("https://x.example/a".into()),
+    )];
+    provider.add_conversation(
+        comms_testkit::conversation("C1", comms_domain::ConversationKind::Channel, "f", None),
+        vec![msg],
+    );
+    let (h, mut rx) = start(provider).await;
+    wait_for_conversations(&h, &mut rx, 1).await;
+    let c = conv_by_title(&h, "f").await;
+    h.send(Command::OpenConversation(c.id));
+    wait_for(&mut rx, |e| matches!(e, AppEvent::MessagesUpdated(_))).await;
+    let id = h.messages(c.id, 10).await.unwrap()[0].id;
+    h.send(Command::OpenAttachment {
+        message: id,
+        index: 0,
+    });
+    let ev = wait_for(&mut rx, |e| matches!(e, AppEvent::Notice(_))).await;
+    assert!(matches!(ev, AppEvent::Notice(n) if n.contains("cannot download")));
+}

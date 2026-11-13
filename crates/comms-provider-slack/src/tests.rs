@@ -149,7 +149,9 @@ async fn maps_messages_newest_first_with_mentions_edits_files_and_threads() {
             "messages": [
                 {"ts": "1700000002.000000", "user": "U1", "text": "hey <@U2>, see <https://x.example|this>",
                  "edited": {"user": "U1", "ts": "1700000003.000000"},
-                 "files": [{"name": "plan.pdf"}]},
+                 "files": [{"name": "plan.pdf", "mimetype": "application/pdf", "size": 2048,
+                            "url_private_download": "https://files.slack.com/files-pri/T-F/download/plan.pdf",
+                            "thumb_480": "https://files.slack.com/files-tmb/T-F/plan_480.png"}]},
                 {"ts": "1700000001.000000", "user": "U2", "text": "reply",
                  "thread_ts": "1700000000.000000"},
                 {"ts": "1700000000.000000", "user": "U1", "text": "joined", "subtype": "channel_join"},
@@ -179,10 +181,15 @@ async fn maps_messages_newest_first_with_mentions_edits_files_and_threads() {
         ContentBlock::Paragraph { inlines }
             if inlines.contains(&Inline::Mention { name: "Bob".into() })
     ));
-    assert!(matches!(
-        m[0].content.last(),
-        Some(ContentBlock::Unsupported { fallback, .. }) if fallback == "[file: plan.pdf]"
-    ));
+    let file = &m[0].attachments[0];
+    assert_eq!(file.name, "plan.pdf");
+    assert_eq!(file.mime.as_deref(), Some("application/pdf"));
+    assert_eq!(file.size, Some(2048));
+    assert_eq!(
+        file.url.as_deref(),
+        Some("https://files.slack.com/files-pri/T-F/download/plan.pdf")
+    );
+    assert!(file.thumb_url.as_deref().unwrap().ends_with("plan_480.png"));
     assert_eq!(
         m[1].reply_to.as_ref().unwrap().as_str(),
         "1700000000.000000"
@@ -717,4 +724,55 @@ async fn get_thread_reads_replies_page_by_page() {
             .iter()
             .all(|m| m.reply_to.as_ref().map(RemoteId::as_str) == Some("1.0"))
     );
+}
+
+#[tokio::test]
+async fn files_download_with_the_token_only_from_the_files_host_and_within_the_limit() {
+    let (server, p) = setup().await;
+    Mock::given(method("GET"))
+        .and(path("/files-pri/T/doc.txt"))
+        .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"hello file".to_vec()))
+        .mount(&server)
+        .await;
+    let url = format!("{}/files-pri/T/doc.txt", server.uri());
+    assert_eq!(p.download_file(&url, 100).await.unwrap(), b"hello file");
+    // Over the limit: refused, nothing kept.
+    assert!(matches!(
+        p.download_file(&url, 4).await,
+        Err(ProviderError::InvalidResponse(m)) if m.contains("too large")
+    ));
+    // Another host never receives the token, even on a look-alike port.
+    for bad in [
+        "https://evil.example/files-pri/T/doc.txt",
+        "https://files.slack.com.evil.example/x",
+        "http://files.slack.com/x",
+        "https://user:pw@files.slack.com/x",
+        "file:///etc/passwd",
+    ] {
+        assert!(
+            matches!(
+                p.download_file(bad, 100).await,
+                Err(ProviderError::InvalidResponse(_))
+            ),
+            "{bad}"
+        );
+    }
+    // Nothing was sent anywhere but the mock files host.
+    let seen = server.received_requests().await.unwrap();
+    assert!(seen.iter().all(|r| r.url.path().starts_with("/files-pri")));
+}
+
+#[tokio::test]
+async fn a_redirect_from_the_files_host_is_not_followed() {
+    let (server, p) = setup().await;
+    Mock::given(method("GET"))
+        .and(path("/files-pri/T/go"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", "https://evil.example/steal"),
+        )
+        .mount(&server)
+        .await;
+    let url = format!("{}/files-pri/T/go", server.uri());
+    assert!(p.download_file(&url, 100).await.is_err());
 }

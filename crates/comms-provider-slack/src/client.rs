@@ -25,6 +25,8 @@ pub struct SlackClient {
     http: reqwest::Client,
     base: Url,
     token: String,
+    /// The only host a private file URL may point at: it gets the token.
+    files_host: String,
 }
 
 impl fmt::Debug for SlackClient {
@@ -58,7 +60,18 @@ impl SlackClient {
                 may_have_reached_server: false,
                 message: e.to_string(),
             })?;
-        Ok(Self { http, base, token })
+        // Real Slack serves files from files.slack.com; test servers from themselves.
+        let files_host = if loopback {
+            base.host_str().unwrap_or_default().to_owned()
+        } else {
+            "files.slack.com".to_owned()
+        };
+        Ok(Self {
+            http,
+            base,
+            token,
+            files_host,
+        })
     }
 
     /// Call one Web API method (`conversations.list`, `chat.postMessage`, ...).
@@ -118,6 +131,59 @@ impl SlackClient {
 const MAX_ICON_BYTES: usize = 2 * 1024 * 1024;
 
 impl SlackClient {
+    /// Download a private Slack file with the token. Refuses any URL that is
+    /// not HTTPS on the files host, never follows a redirect (the client has
+    /// redirects off, so the token cannot leave), and stops at `max_bytes`.
+    pub async fn download(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, ProviderError> {
+        let url = Url::parse(url)
+            .map_err(|e| ProviderError::InvalidResponse(format!("bad file url: {e}")))?;
+        let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+        if (url.scheme() != "https" && !loopback)
+            || url.host_str() != Some(self.files_host.as_str())
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(ProviderError::InvalidResponse(
+                "refusing to send the Slack token to that address".into(),
+            ));
+        }
+        let mut resp = self
+            .http
+            .get(url)
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .map_err(network_error)?;
+        match resp.status() {
+            s if s.is_success() => {}
+            StatusCode::UNAUTHORIZED => return Err(ProviderError::Unauthorized),
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+                return Err(ProviderError::Forbidden(
+                    "Slack refused the file (is the files:read scope granted?)".into(),
+                ));
+            }
+            s => {
+                return Err(ProviderError::Server {
+                    status: s.as_u16(),
+                    message: "file download failed".into(),
+                });
+            }
+        }
+        let too_big = || ProviderError::InvalidResponse("file is too large".into());
+        if resp.content_length().is_some_and(|n| n > max_bytes) {
+            return Err(too_big());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(network_error)? {
+            if bytes.len() as u64 + chunk.len() as u64 > max_bytes {
+                return Err(too_big());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
     /// Download a public image (the workspace icon). The token is **not**
     /// sent: icons live on Slack's CDN and need no authentication.
     pub async fn fetch_image(&self, url: &str) -> Result<Vec<u8>, ProviderError> {

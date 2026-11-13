@@ -890,3 +890,219 @@ async fn providers_without_threads_never_reply_in_one() {
     app.on_key(code(KeyCode::Enter)).await;
     assert!(!app.replying());
 }
+
+// ------------------------------------------------------------ files and links
+
+type Launched = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+/// Replace the system opener with a recorder so tests never start programs.
+fn record_launches(app: &mut App) -> Launched {
+    let log: Launched = Default::default();
+    let sink = log.clone();
+    app.launcher = Box::new(move |arg| {
+        sink.lock().unwrap().push(arg.to_owned());
+        true
+    });
+    log
+}
+
+/// Put a message with the given content and attachments under the cursor.
+fn select_made_up_message(
+    app: &mut App,
+    inlines: Vec<comms_domain::Inline>,
+    attachments: Vec<comms_domain::Attachment>,
+) {
+    let mut m = app.messages.last().unwrap().clone();
+    m.id = comms_domain::MessageId::new();
+    m.content = vec![comms_domain::ContentBlock::Paragraph { inlines }];
+    m.attachments = attachments;
+    app.cursor = Some(m.id);
+    app.messages.push(m);
+    app.focus = Focus::Messages;
+}
+
+fn link(url: &str) -> comms_domain::Inline {
+    comms_domain::Inline::Link {
+        text: "here".into(),
+        url: url.into(),
+    }
+}
+
+#[tokio::test]
+async fn x_opens_the_only_link_of_the_selected_message_in_the_browser() {
+    let mut app = slack_app().await;
+    open_title(&mut app, "general").await;
+    let log = record_launches(&mut app);
+    select_made_up_message(&mut app, vec![link("https://example.org/page")], vec![]);
+    app.on_key(key('x')).await;
+    assert_eq!(*log.lock().unwrap(), ["https://example.org/page"]);
+    assert_eq!(app.mode, Mode::Normal);
+}
+
+#[tokio::test]
+async fn several_items_open_a_menu_and_a_number_picks_one() {
+    let mut app = slack_app().await;
+    open_title(&mut app, "general").await;
+    let log = record_launches(&mut app);
+    select_made_up_message(
+        &mut app,
+        vec![link("https://a.example/"), link("https://b.example/")],
+        vec![],
+    );
+    app.on_key(key('x')).await;
+    assert_eq!(app.mode, Mode::Menu);
+    let s = screen(&mut app, 120, 30);
+    assert!(
+        s.contains("https://a.example/") && s.contains("https://b.example/"),
+        "{s}"
+    );
+    app.on_key(key('2')).await;
+    assert_eq!(*log.lock().unwrap(), ["https://b.example/"]);
+    assert_eq!(app.mode, Mode::Normal);
+    assert!(app.menu.is_none());
+
+    // j and Enter work too, and Esc opens nothing.
+    app.on_key(key('x')).await;
+    app.on_key(key('j')).await;
+    app.on_key(code(KeyCode::Enter)).await;
+    assert_eq!(log.lock().unwrap().len(), 2);
+    app.on_key(key('x')).await;
+    app.on_key(code(KeyCode::Esc)).await;
+    assert_eq!(log.lock().unwrap().len(), 2);
+    assert_eq!(app.mode, Mode::Normal);
+}
+
+#[tokio::test]
+async fn the_menu_shows_where_a_link_really_goes() {
+    let mut app = slack_app().await;
+    open_title(&mut app, "general").await;
+    let _log = record_launches(&mut app);
+    select_made_up_message(
+        &mut app,
+        vec![
+            comms_domain::Inline::Link {
+                text: "https://bank.example".into(),
+                url: "https://evil.example/login".into(),
+            },
+            link("https://other.example/"),
+        ],
+        vec![],
+    );
+    app.on_key(key('x')).await;
+    let s = screen(&mut app, 120, 30);
+    assert!(s.contains("https://evil.example/login"), "{s}");
+}
+
+#[tokio::test]
+async fn only_web_links_are_ever_opened() {
+    let mut app = slack_app().await;
+    open_title(&mut app, "general").await;
+    let log = record_launches(&mut app);
+    select_made_up_message(
+        &mut app,
+        vec![link("javascript:alert(1)"), link("file:///etc/passwd")],
+        vec![],
+    );
+    assert!(app.open_items().is_empty());
+    app.on_key(key('x')).await;
+    assert!(log.lock().unwrap().is_empty());
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("Nothing to open"))
+    );
+}
+
+#[tokio::test]
+async fn the_open_command_takes_an_item_number() {
+    let mut app = slack_app().await;
+    open_title(&mut app, "general").await;
+    let log = record_launches(&mut app);
+    select_made_up_message(
+        &mut app,
+        vec![link("https://a.example/"), link("https://b.example/")],
+        vec![],
+    );
+    app.run_command("open 1");
+    assert_eq!(*log.lock().unwrap(), ["https://a.example/"]);
+    app.run_command("open 9");
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("No item 9"))
+    );
+    app.run_command("open abc");
+    assert!(app.toast.as_ref().is_some_and(|t| t.text.contains("Usage")));
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_attachment_is_requested_from_the_engine_and_then_handed_to_the_viewer() {
+    let mut app = slack_app().await;
+    open_title(&mut app, "general").await;
+    let log = record_launches(&mut app);
+    let mut att = comms_domain::Attachment::named("photo.png", Some("https://f.example/p".into()));
+    att.mime = Some("image/png".into());
+    att.size = Some(1_572_864);
+    select_made_up_message(&mut app, vec![], vec![att]);
+    let s = screen(&mut app, 120, 30);
+    assert!(s.contains("photo.png (image · 1.5 MB)"), "{s}");
+    app.on_key(key('x')).await;
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("Downloading photo.png"))
+    );
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "nothing opens before the download"
+    );
+
+    // The engine answers with a temporary file.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("1-photo.png");
+    std::fs::write(&file, b"x").unwrap();
+    app.on_event(AppEvent::AttachmentReady {
+        path: file.clone(),
+        name: "photo.png".into(),
+    })
+    .await;
+    assert_eq!(*log.lock().unwrap(), [file.to_string_lossy().into_owned()]);
+
+    // A file that vanished is reported, not launched.
+    app.on_event(AppEvent::AttachmentReady {
+        path: dir.path().join("gone.png"),
+        name: "gone.png".into(),
+    })
+    .await;
+    assert_eq!(log.lock().unwrap().len(), 1);
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("Could not open gone.png"))
+    );
+}
+
+#[tokio::test]
+async fn a_service_without_downloads_opens_the_attachment_page_in_the_browser() {
+    let mut app = demo_app().await;
+    app.on_key(code(KeyCode::Enter)).await;
+    settle(&mut app, |a| !a.messages.is_empty()).await;
+    let log = record_launches(&mut app);
+    let att = comms_domain::Attachment::named("deck.pptx", Some("https://sp.example/deck".into()));
+    select_made_up_message(&mut app, vec![], vec![att]);
+    app.on_key(key('x')).await;
+    assert_eq!(*log.lock().unwrap(), ["https://sp.example/deck"]);
+}
+
+#[tokio::test]
+async fn the_status_bar_offers_x_only_when_the_message_has_something_to_open() {
+    let mut app = slack_app().await;
+    open_title(&mut app, "general").await;
+    let _log = record_launches(&mut app);
+    let s = screen(&mut app, 140, 30);
+    assert!(!s.contains("x open"), "{s}");
+    select_made_up_message(&mut app, vec![link("https://a.example/")], vec![]);
+    let s = screen(&mut app, 140, 30);
+    assert!(s.contains("x open"), "{s}");
+}

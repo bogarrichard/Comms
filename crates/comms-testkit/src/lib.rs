@@ -443,6 +443,7 @@ impl MessagingProvider for FakeProvider {
             channels: true,
             // Only the Slack-flavoured demo has threads.
             threads: self.kind == "slack",
+            attachments: self.kind == "slack",
             ..Capabilities::default()
         }
     }
@@ -504,6 +505,19 @@ impl MessagingProvider for FakeProvider {
         message: OutgoingMessage,
     ) -> Result<RemoteMessage, ProviderError> {
         self.send_impl(conversation, message, Some(root)).await
+    }
+
+    async fn download_file(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, ProviderError> {
+        if !self.capabilities().attachments {
+            return Err(ProviderError::Unsupported(
+                comms_provider_api::Capability::Attachments,
+            ));
+        }
+        let bytes = format!("fake-bytes:{url}").into_bytes();
+        if bytes.len() as u64 > max_bytes {
+            return Err(ProviderError::InvalidResponse("file is too large".into()));
+        }
+        Ok(bytes)
     }
 
     async fn get_thread(

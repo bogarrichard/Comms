@@ -28,10 +28,11 @@ pub enum Action {
     FocusLeft,
     FocusRight,
     Command,
+    OpenItem,
 }
 
 impl Action {
-    pub const ALL: [Action; 22] = [
+    pub const ALL: [Action; 23] = [
         Action::Quit,
         Action::Down,
         Action::Up,
@@ -54,6 +55,7 @@ impl Action {
         Action::FocusLeft,
         Action::FocusRight,
         Action::Command,
+        Action::OpenItem,
     ];
 
     /// Name used in `config.toml` under `[keys]`.
@@ -81,6 +83,7 @@ impl Action {
             Action::FocusLeft => "focus_left",
             Action::FocusRight => "focus_right",
             Action::Command => "command",
+            Action::OpenItem => "open_item",
         }
     }
 
@@ -107,7 +110,8 @@ impl Action {
             Action::PrevThread => "previous thread",
             Action::FocusLeft => "move to the panel on the left",
             Action::FocusRight => "move to the panel on the right",
-            Action::Command => "command line (:switch <app>, :help, :q)",
+            Action::Command => "command line (:switch <app>, :open, :help, :q)",
+            Action::OpenItem => "open the selected message's files and links",
         }
     }
 
@@ -135,6 +139,7 @@ impl Action {
             Action::FocusLeft => &["ctrl+h"],
             Action::FocusRight => &["ctrl+l"],
             Action::Command => &[":"],
+            Action::OpenItem => &["x"],
         }
     }
 

@@ -22,6 +22,27 @@ pub enum Mode {
     Help,
     /// The vim-style `:` command line.
     Command,
+    /// A list to pick from (the files and links of a message).
+    Menu,
+}
+
+/// What an entry of the open-menu does.
+#[derive(Debug, Clone)]
+pub enum OpenTarget {
+    Attachment {
+        message: MessageId,
+        index: usize,
+        name: String,
+        url: Option<String>,
+    },
+    Link(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Menu {
+    pub title: String,
+    pub entries: Vec<(String, OpenTarget)>,
+    pub selected: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +191,10 @@ pub struct App {
     pub picker: Option<ratatui_image::picker::Picker>,
     /// The workspace icon, ready to draw in the rail tile.
     pub icon: Option<ratatui_image::protocol::StatefulProtocol>,
+    /// The pick-list shown in `Mode::Menu`.
+    pub menu: Option<Menu>,
+    /// Starts the system opener with a link or an absolute file path.
+    pub launcher: Box<dyn Fn(&str) -> bool + Send>,
     /// The selected message of the open conversation (`j`/`k` in the chat).
     pub cursor: Option<MessageId>,
     /// Set when the cursor moved: the renderer scrolls it into view once.
@@ -221,6 +246,8 @@ impl App {
             workspace: None,
             picker: None,
             icon: None,
+            menu: None,
+            launcher: Box::new(crate::open::launch),
             cursor: None,
             reveal_cursor: false,
             command: String::new(),
@@ -426,6 +453,142 @@ impl App {
         self.refresh_thread().await;
     }
 
+    /// The files and links of the selected message, as menu entries.
+    pub fn open_items(&self) -> Vec<(String, OpenTarget)> {
+        let Some(m) = self.cursor_message() else {
+            return vec![];
+        };
+        let mut items = Vec::new();
+        for (index, a) in m.attachments.iter().enumerate() {
+            let mut label = format!("file  {}", a.name);
+            let kind = a.mime.as_deref().filter(|k| !k.is_empty());
+            let size = a.size.map(crate::open::human_size);
+            let extra: Vec<&str> = [kind, size.as_deref()].into_iter().flatten().collect();
+            if !extra.is_empty() {
+                label.push_str(&format!("  ({})", extra.join(", ")));
+            }
+            items.push((
+                label,
+                OpenTarget::Attachment {
+                    message: m.id,
+                    index,
+                    name: a.name.clone(),
+                    url: a.url.clone(),
+                },
+            ));
+        }
+        for link in crate::open::links_in(&m.content) {
+            // Show where it really goes, not only what the text says.
+            let label = if link.label.is_empty() || link.label == link.url {
+                format!("link  {}", link.url)
+            } else {
+                format!("link  {}  \"{}\"", link.url, link.label)
+            };
+            items.push((label, OpenTarget::Link(link.url)));
+        }
+        items
+    }
+
+    /// `x` / `:open [N]`: open one file or link of the selected message, or
+    /// pick from them.
+    fn open_item(&mut self, number: Option<usize>) {
+        let items = self.open_items();
+        match (items.len(), number) {
+            (0, _) => self.toast("Nothing to open in the selected message", false),
+            (_, Some(n)) if (1..=items.len()).contains(&n) => {
+                let target = items[n - 1].1.clone();
+                self.open_target(target);
+            }
+            (_, Some(n)) => self.toast(
+                format!("No item {n}; this message has {}", items.len()),
+                true,
+            ),
+            (1, None) => {
+                let target = items[0].1.clone();
+                self.open_target(target);
+            }
+            (_, None) => {
+                self.menu = Some(Menu {
+                    title: " Open ".to_owned(),
+                    entries: items,
+                    selected: 0,
+                });
+                self.mode = Mode::Menu;
+            }
+        }
+    }
+
+    fn open_target(&mut self, target: OpenTarget) {
+        match target {
+            OpenTarget::Link(url) => {
+                if crate::open::is_web_url(&url) && (self.launcher)(&url) {
+                    self.toast("Opening the link in your browser…", false);
+                } else {
+                    self.toast("Could not open that link", true);
+                }
+            }
+            OpenTarget::Attachment {
+                message,
+                index,
+                name,
+                url,
+            } => {
+                if self.handle.capabilities().attachments {
+                    self.handle.send(Command::OpenAttachment { message, index });
+                    self.toast(format!("Downloading {name}…"), false);
+                } else if let Some(url) = url.filter(|u| crate::open::is_web_url(u)) {
+                    // No download support: the service's own page can show it.
+                    if (self.launcher)(&url) {
+                        self.toast(format!("Opening {name} in your browser…"), false);
+                    } else {
+                        self.toast("Could not open the browser", true);
+                    }
+                } else {
+                    self.toast("This attachment cannot be opened from here", true);
+                }
+            }
+        }
+    }
+
+    fn menu_key(&mut self, key: KeyEvent) {
+        let Some(menu) = self.menu.as_mut() else {
+            self.mode = Mode::Normal;
+            return;
+        };
+        let last = menu.entries.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.menu = None;
+                self.mode = Mode::Normal;
+            }
+            KeyCode::Char('j') | KeyCode::Down => menu.selected = (menu.selected + 1).min(last),
+            KeyCode::Char('k') | KeyCode::Up => menu.selected = menu.selected.saturating_sub(1),
+            KeyCode::Enter => {
+                let at = menu.selected;
+                self.run_menu(at);
+            }
+            KeyCode::Char(c @ '1'..='9') => {
+                let n = c as usize - '1' as usize;
+                if n <= last {
+                    self.run_menu(n);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn run_menu(&mut self, index: usize) {
+        let target = self
+            .menu
+            .take()
+            .and_then(|m| m.entries.into_iter().nth(index))
+            .map(|(_, t)| t);
+        self.mode = Mode::Normal;
+        if let Some(t) = target {
+            self.open_target(t);
+        }
+    }
+
     async fn toggle_thread(&mut self) {
         if self.thread.take().is_some() {
             self.thread_msgs.clear();
@@ -620,6 +783,12 @@ impl App {
                     }
                 }
             }
+            AppEvent::AttachmentReady { path, name } => match crate::open::file_arg(&path) {
+                Some(arg) if (self.launcher)(&arg) => {
+                    self.toast(format!("Opening {name}…"), false);
+                }
+                _ => self.toast(format!("Could not open {name}"), true),
+            },
             AppEvent::Notice(n) => self.toast(n, true),
             AppEvent::SyncCompleted {
                 conversation: Some(id),
@@ -661,6 +830,7 @@ impl App {
             Mode::Compose => self.compose_key(key),
             Mode::Search => self.search_key(key).await,
             Mode::Command => self.command_key(key),
+            Mode::Menu => self.menu_key(key),
             Mode::Normal => {
                 if let Some(action) = self.keymap.lookup(key) {
                     self.action(action).await;
@@ -725,6 +895,11 @@ impl App {
                 self.toast("Refreshing…", false);
             }
             "sw" | "switch" => self.switch_command(arg),
+            "o" | "open" => match arg.map(str::parse::<usize>) {
+                None => self.open_item(None),
+                Some(Ok(n)) => self.open_item(Some(n)),
+                Some(Err(_)) => self.toast("Usage: :open [number]", true),
+            },
             other => self.toast(format!("Not a command: {other}"), true),
         }
     }
@@ -900,6 +1075,7 @@ impl App {
                 Focus::Sidebar if self.open.is_some() => self.focus = Focus::Messages,
                 _ => {}
             },
+            Action::OpenItem => self.open_item(None),
             Action::Command => {
                 self.command.clear();
                 self.mode = Mode::Command;
@@ -944,5 +1120,12 @@ impl App {
                 }
             }
         }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // Opened attachments live in a temporary folder; it goes with the app.
+        self.handle.cleanup_media();
     }
 }

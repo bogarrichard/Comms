@@ -114,6 +114,39 @@ impl SendState {
 pub struct Attachment {
     pub name: String,
     pub url: Option<String>,
+    /// MIME type, when the provider says (`image/png`, `video/mp4`, ...).
+    #[serde(default)]
+    pub mime: Option<String>,
+    /// Size in bytes, when known.
+    #[serde(default)]
+    pub size: Option<u64>,
+    /// A small preview image the provider hosts, when there is one.
+    #[serde(default)]
+    pub thumb_url: Option<String>,
+}
+
+impl Attachment {
+    pub fn named(name: impl Into<String>, url: Option<String>) -> Self {
+        Self {
+            name: name.into(),
+            url,
+            mime: None,
+            size: None,
+            thumb_url: None,
+        }
+    }
+
+    pub fn is_image(&self) -> bool {
+        self.mime
+            .as_deref()
+            .is_some_and(|m| m.starts_with("image/"))
+    }
+
+    pub fn is_video(&self) -> bool {
+        self.mime
+            .as_deref()
+            .is_some_and(|m| m.starts_with("video/"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

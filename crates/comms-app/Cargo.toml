@@ -20,5 +20,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 comms-testkit.workspace = true
 async-trait.workspace = true

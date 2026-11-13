@@ -15,6 +15,7 @@ pub enum Capability {
     Reactions,
     Presence,
     Threads,
+    Attachments,
 }
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]

@@ -132,6 +132,21 @@ pub struct SFile {
     pub name: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub mimetype: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub url_private_download: Option<String>,
+    #[serde(default)]
+    pub url_private: Option<String>,
+    #[serde(default)]
+    pub thumb_360: Option<String>,
+    #[serde(default)]
+    pub thumb_480: Option<String>,
+    /// Video posters.
+    #[serde(default)]
+    pub thumb_video: Option<String>,
 }
 
 impl SFile {
@@ -140,6 +155,23 @@ impl SFile {
             .as_deref()
             .or(self.title.as_deref())
             .unwrap_or("file")
+    }
+
+    pub fn attachment(&self) -> comms_domain::Attachment {
+        comms_domain::Attachment {
+            name: self.label().to_owned(),
+            url: self
+                .url_private_download
+                .clone()
+                .or_else(|| self.url_private.clone()),
+            mime: self.mimetype.clone(),
+            size: self.size,
+            thumb_url: self
+                .thumb_480
+                .clone()
+                .or_else(|| self.thumb_360.clone())
+                .or_else(|| self.thumb_video.clone()),
+        }
     }
 }
 

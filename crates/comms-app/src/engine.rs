@@ -43,6 +43,7 @@ pub(crate) struct Inner {
     pub events: broadcast::Sender<AppEvent>,
     state: Mutex<State>,
     activity: AtomicUsize,
+    pub media: crate::media::MediaDir,
 }
 
 /// Counts in-flight network work and emits `SyncActivity` on transitions.
@@ -80,6 +81,7 @@ impl Inner {
                 ..State::default()
             }),
             activity: AtomicUsize::new(0),
+            media: crate::media::MediaDir::new(),
         }
     }
 
@@ -209,6 +211,9 @@ fn handle_command(inner: &Arc<Inner>, cmd: Command) {
         }
         Command::LoadThread { conversation, root } => {
             tokio::spawn(load_thread(inner.clone(), conversation, root));
+        }
+        Command::OpenAttachment { message, index } => {
+            tokio::spawn(open_attachment(inner.clone(), message, index));
         }
         Command::RetryMessage(id) => {
             tokio::spawn(retry(inner.clone(), id));
@@ -383,6 +388,38 @@ async fn upsert_only(
         .upsert_remote_messages(conv.id, &inner.me.remote_id, &incoming)
         .await?;
     Ok((stats, incoming.len()))
+}
+
+/// Largest attachment we download to open.
+const MAX_DOWNLOAD: u64 = 100 * 1024 * 1024;
+
+async fn open_attachment(inner: Arc<Inner>, id: MessageId, index: usize) {
+    let msg = match inner.store.get_message(id).await {
+        Ok(Some(m)) => m,
+        _ => return,
+    };
+    let Some(att) = msg.attachments.get(index) else {
+        return inner.emit(AppEvent::Notice("That attachment no longer exists".into()));
+    };
+    let Some(url) = att.url.clone() else {
+        return inner.emit(AppEvent::Notice(
+            "This attachment has no download address".into(),
+        ));
+    };
+    let _busy = inner.busy();
+    match inner.provider.download_file(&url, MAX_DOWNLOAD).await {
+        Ok(bytes) => match inner.media.save(&att.name, &bytes) {
+            Ok(path) => inner.emit(AppEvent::AttachmentReady {
+                path,
+                name: att.name.clone(),
+            }),
+            Err(e) => inner.store_error("Could not save the file", e),
+        },
+        Err(ProviderError::Unsupported(_)) => inner.emit(AppEvent::Notice(
+            "This service cannot download attachments here".into(),
+        )),
+        Err(e) => inner.report("Downloading the file", &e),
+    }
 }
 
 async fn load_thread(inner: Arc<Inner>, id: ConversationId, root: RemoteId) {

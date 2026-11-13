@@ -181,10 +181,7 @@ fn attachment_label(a: &GAttachment) -> Option<Attachment> {
         (_, Some(n)) => n.to_owned(),
         _ => return None,
     };
-    Some(Attachment {
-        name,
-        url: a.content_url.clone(),
-    })
+    Some(Attachment::named(name, a.content_url.clone()))
 }
 
 /// Map one Graph message. Returns `None` (with a warning) if it is unusable.

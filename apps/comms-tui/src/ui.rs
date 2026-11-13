@@ -57,6 +57,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.mode == Mode::Help {
         draw_help(f, app, area);
     }
+    if app.mode == Mode::Menu {
+        draw_menu(f, app, area);
+    }
 }
 
 /// The chat, plus the thread pane when one is open: beside the chat if there
@@ -496,8 +499,19 @@ fn message_layout(
             content_lines(&m.content, body_w)
         };
         for a in &m.attachments {
+            let kind = if a.is_image() {
+                "image"
+            } else if a.is_video() {
+                "video"
+            } else {
+                "file"
+            };
+            let size = a.size.map(|s| format!(" · {}", crate::open::human_size(s)));
             body.push(Line::from(Span::styled(
-                truncate(&format!("[attachment] {}", a.name), body_w),
+                truncate(
+                    &format!("▤ {} ({kind}{})", a.name, size.unwrap_or_default()),
+                    body_w,
+                ),
                 Style::new().fg(Color::Blue),
             )));
         }
@@ -730,6 +744,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Mode::Search => (" SEARCH ", Color::Yellow),
         Mode::Help => (" HELP ", Color::Cyan),
         Mode::Command => (" COMMAND ", Color::Magenta),
+        Mode::Menu => (" OPEN ", Color::Blue),
     };
     let conn = match &app.connection {
         ConnectionStatus::Online => Span::styled("● online", Style::new().fg(Color::Green)),
@@ -806,6 +821,7 @@ fn hints(app: &App) -> String {
     match (app.mode, app.focus) {
         (Mode::Compose, _) => "Enter send · Alt+Enter new line · Esc stop writing".to_owned(),
         (Mode::Search, _) => "type to filter · Enter keep · Esc clear".to_owned(),
+        (Mode::Menu, _) => "Enter open · j/k choose · Esc close".to_owned(),
         (_, Focus::Rail) => format!(
             "{} choose · {} back to the list · {} help",
             k(Action::Down),
@@ -821,16 +837,70 @@ fn hints(app: &App) -> String {
             k(Action::Help),
             k(Action::Quit)
         ),
-        (_, Focus::Messages) => format!(
-            "{} select · {} write · {} thread · {} older · {} list · {} help",
-            k(Action::Down),
-            k(Action::Compose),
-            k(Action::Thread),
-            k(Action::LoadOlder),
-            k(Action::FocusLeft),
-            k(Action::Help)
-        ),
+        (_, Focus::Messages) => {
+            let open = if app.open_items().is_empty() {
+                String::new()
+            } else {
+                format!(" · {} open", k(Action::OpenItem))
+            };
+            format!(
+                "{} select · {} write · {} thread{open} · {} older · {} list · {} help",
+                k(Action::Down),
+                k(Action::Compose),
+                k(Action::Thread),
+                k(Action::LoadOlder),
+                k(Action::FocusLeft),
+                k(Action::Help)
+            )
+        }
     }
+}
+
+/// The pick-list popup (files and links of a message).
+fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
+    let Some(menu) = &app.menu else { return };
+    let w = (area.width * 4 / 5).clamp(30.min(area.width), 100.min(area.width));
+    let inner_w = w.saturating_sub(4) as usize;
+    let mut lines: Vec<Line> = menu
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(i, (label, _))| {
+            let text = truncate(&format!("{} {label}", i + 1), inner_w);
+            if i == menu.selected {
+                Line::styled(
+                    format!("▌{text}"),
+                    Style::new()
+                        .fg(app.theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else {
+                Line::raw(format!(" {text}"))
+            }
+        })
+        .collect();
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        "Enter or 1-9 open · j/k choose · Esc close",
+        Style::new().fg(Color::DarkGray),
+    ));
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let popup = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, popup);
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(menu.title.clone())
+                .border_style(border(app, true)),
+        ),
+        popup,
+    );
 }
 
 fn draw_help(f: &mut Frame, app: &App, area: Rect) {
