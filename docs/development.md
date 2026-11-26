@@ -38,7 +38,9 @@ xdg-open docs/_build/html/index.html
 
 `-W` makes warnings errors, so a broken cross-reference or heading fails the build. Add a new page by creating `docs/<name>.md` and listing it in a `toctree` in `docs/index.md`.
 
-**Pre-commit hook.** `.githooks/pre-commit` runs that build whenever a commit touches `docs/` or `Cargo.toml`, and blocks the commit if it fails. Enable it once per clone (`git config core.hooksPath .githooks`); skip it for one commit with `git commit --no-verify`. It uses `.venv/bin/sphinx-build` or any `sphinx-build` on your `PATH`. `sh tests/scripts/test_docs_hook.sh` tests the hook itself.
+**Keeping your own accounts out of the repository.** Comms is configured only through `~/.config/comms/config.toml` and environment variables. The repository holds no organisation, tenant, workspace or client ID, and tests and docs use placeholders (`contoso`, `00000000-…`). To enforce that in your clone, list your own identifiers in `.git/info/private-terms`, one per line (case-insensitive, `#` for comments). Good candidates are your tenant domain, your Entra and Slack client IDs, and your workspace and user names. The file lives inside `.git/`, so it is never committed. The pre-commit hook then refuses any staged line or file name that contains one of them.
+
+**Pre-commit hook.** `.githooks/pre-commit` checks the private terms above on every commit, and runs that build whenever a commit touches `docs/` or `Cargo.toml`, and blocks the commit if it fails. Enable it once per clone (`git config core.hooksPath .githooks`); skip it for one commit with `git commit --no-verify`. It uses `.venv/bin/sphinx-build` or any `sphinx-build` on your `PATH`. `sh tests/scripts/test_docs_hook.sh` tests the hook itself.
 
 **Publishing.** The `Docs` workflow builds the site on every docs change and, on `main`, deploys it to GitHub Pages: <https://bogarrichard.github.io/Comms/>. It needs Settings → Pages → Source set to **GitHub Actions**; no branch or folder is chosen. Pull requests only build, as a check.
 

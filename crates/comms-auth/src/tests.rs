@@ -432,7 +432,7 @@ fn well_known_entra_errors_get_actionable_hints() {
         e("AADSTS90094: The grant requires admin permission")
             .hint()
             .unwrap()
-            .contains("channels")
+            .contains("comms admin-consent")
     );
     assert!(
         e("AADSTS7000218: client_assertion required")
@@ -475,4 +475,32 @@ fn pkce_values_are_long_random_and_different_each_time() {
     assert_ne!(a.verifier, b.verifier);
     assert_ne!(a.state, b.state);
     assert_ne!(a.verifier, a.challenge);
+}
+
+#[test]
+fn admin_consent_url_names_the_app_and_full_graph_scopes() {
+    let c = AuthConfig::new(
+        "client-123",
+        "contoso.onmicrosoft.com",
+        vec!["openid".into(), "offline_access".into(), "Chat.Read".into()],
+    );
+    let url = c.admin_consent_url("http://localhost").unwrap();
+    assert_eq!(url.host_str(), Some("login.microsoftonline.com"));
+    assert_eq!(url.path(), "/contoso.onmicrosoft.com/v2.0/adminconsent");
+    let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(q["client_id"], "client-123");
+    assert_eq!(q["redirect_uri"], "http://localhost");
+    assert_eq!(
+        q["scope"],
+        "openid offline_access https://graph.microsoft.com/Chat.Read"
+    );
+}
+
+#[test]
+fn admin_consent_url_never_targets_personal_accounts() {
+    for tenant in ["common", "consumers"] {
+        let c = AuthConfig::new("id", tenant, vec!["User.Read".into()]);
+        let url = c.admin_consent_url("http://localhost").unwrap();
+        assert_eq!(url.path(), "/organizations/v2.0/adminconsent", "{tenant}");
+    }
 }

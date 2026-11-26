@@ -1,6 +1,10 @@
 #!/bin/sh
-# Pre-commit hook: build the Sphinx docs (warnings are errors) when a commit can
-# affect them, so a broken link or bad heading never reaches the published site.
+# Pre-commit hook:
+#  1. refuse added lines that contain a term from the clone's private list
+#     (.git/info/private-terms, never committed): your organisation, workspace,
+#     tenant or client IDs, so they never reach the public repository;
+#  2. build the Sphinx docs (warnings are errors) when a commit can affect them,
+#     so a broken link or bad heading never reaches the published site.
 #
 #   enable once per clone:  git config core.hooksPath .githooks
 #   skip for one commit:    git commit --no-verify
@@ -12,7 +16,27 @@ set -eu
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
-# Only docs sources and Cargo.toml (it supplies the docs version) matter here.
+# 1. Private terms: one per line, case-insensitive, `#` starts a comment.
+terms=$(git rev-parse --git-path info/private-terms)
+if [ -f "$terms" ]; then
+  patterns=$(mktemp)
+  sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' "$terms" >"$patterns"
+  if [ -s "$patterns" ]; then
+    hits=$(git diff --cached -U0 --no-color --no-ext-diff \
+      | grep -E '^\+' | grep -vE '^\+\+\+ ' \
+      | grep -o -i -F -f "$patterns" | sort -u -f) || true
+    names=$(git diff --cached --name-only | grep -i -F -f "$patterns") || true
+  fi
+  rm -f "$patterns"
+  if [ -n "${hits-}${names-}" ]; then
+    echo "pre-commit: the staged changes contain private terms from $terms:" >&2
+    printf '%s\n%s\n' "${hits-}" "${names-}" | sed -e '/^$/d' -e 's/^/  /' >&2
+    echo "Replace them with placeholders (contoso, 00000000-...) and stage again." >&2
+    exit 1
+  fi
+fi
+
+# 2. Only docs sources and Cargo.toml (it supplies the docs version) matter here.
 if ! git diff --cached --name-only | grep -qE '^(docs/|Cargo\.toml$)'; then
   exit 0
 fi

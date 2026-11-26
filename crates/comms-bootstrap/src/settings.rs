@@ -281,7 +281,7 @@ mod tests {
         let s = Settings::parse(
             r#"
             client_id = "abc"
-            tenant = "bme.hu"
+            tenant = "contoso.onmicrosoft.com"
             channels = "basic"
             initial_messages = 50
             [poll]

@@ -33,6 +33,7 @@ USAGE:
     comms --demo-slack        the same, with the Slack workspace layout and threads
     comms login               sign in with your browser
     comms login --device-code sign in with a code (for SSH / no browser)
+    comms admin-consent       print what your IT administrator needs to approve Comms for Teams
     comms slack-login         sign in to Slack: through the browser (needs [slack] client_id), or\n                              paste your user token (--token forces this); saved to the config
     comms signal-link         link this computer to your Signal account (needs signal-cli)
     comms logout [--wipe-cache]
@@ -79,6 +80,11 @@ async fn run() -> Result<()> {
             comms_bootstrap::login_command(&settings, has("--device-code"), |s| println!("{s}"))
                 .await?;
             println!("Signed in. Start the client with `comms`.");
+            return Ok(());
+        }
+        Some("admin-consent") => {
+            let settings = Settings::load()?;
+            print!("{}", comms_bootstrap::admin_consent_request(&settings)?);
             return Ok(());
         }
         Some("signal-link") => {

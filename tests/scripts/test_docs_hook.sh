@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tests for .githooks/pre-commit: run the real hook in a scratch git repository with a
-# fake sphinx-build, so no Sphinx installation is needed.
+# fake sphinx-build, so no Sphinx installation is needed. Covers the private-terms
+# check and the docs build.
 #
 #   sh tests/scripts/test_docs_hook.sh
 set -u
@@ -42,7 +43,7 @@ run_hook() {
   for arg in "$@"; do
     if [ "$arg" = NOSPHINX=1 ]; then
       mkdir -p "$REPO/minimal"
-      for t in git grep mktemp rm cat sh; do
+      for t in git grep mktemp rm cat sh sed sort; do
         p=$(command -v "$t") && ln -sf "$p" "$REPO/minimal/$t"
       done
       path="$REPO/minimal"
@@ -92,6 +93,47 @@ if sphinx_ran && [ -z "$(ls -A "$REPO/tmp")" ]; then ok "the temporary build dir
 new_repo
 run_hook SPHINX_RC=1
 if [ -z "$(ls -A "$REPO/tmp")" ]; then ok "and also when the build fails"; else bad "and also when the build fails" "$(ls -A "$REPO/tmp")"; fi
+
+echo "private terms"
+# private_terms LINE...: write the scratch repo's .git/info/private-terms.
+private_terms() {
+  mkdir -p "$REPO/.git/info"
+  printf '%s\n' "$@" >"$REPO/.git/info/private-terms"
+}
+
+new_repo
+git -C "$REPO" reset -q
+private_terms '# my org' 'contoso.example' '' '1234abcd-0000'
+printf 'tenant = "Contoso.EXAMPLE"\n' >"$REPO/src/config.rs"
+git -C "$REPO" add src/config.rs
+run_hook
+if [ "$RC" -ne 0 ] && grep -q 'Contoso.EXAMPLE' "$REPO/out"; then ok "a staged line with a private term blocks the commit, ignoring case"; else bad "a private term blocks the commit (rc=$RC)" "$(cat "$REPO/out")"; fi
+if ! grep -q 'my org' "$REPO/out"; then ok "comments in the list are not terms"; else bad "comments in the list are not terms" "$(cat "$REPO/out")"; fi
+
+new_repo
+git -C "$REPO" reset -q
+private_terms 'contoso.example'
+mkdir -p "$REPO/notes"
+printf 'harmless\n' >"$REPO/notes/contoso.example.txt"
+git -C "$REPO" add notes
+run_hook
+if [ "$RC" -ne 0 ] && grep -q 'notes/contoso.example.txt' "$REPO/out"; then ok "so does a private term in a file name"; else bad "a private term in a file name blocks the commit (rc=$RC)" "$(cat "$REPO/out")"; fi
+
+new_repo
+git -C "$REPO" reset -q
+printf 'tenant = "contoso.example"\n' >"$REPO/src/config.rs"
+git -C "$REPO" add src/config.rs
+git -C "$REPO" commit -q --no-verify -m seed
+private_terms 'contoso.example'
+printf 'tenant = "organizations"\n' >"$REPO/src/config.rs"
+git -C "$REPO" add src/config.rs
+run_hook
+if [ "$RC" -eq 0 ]; then ok "removing a private term is allowed"; else bad "removing a private term is allowed (rc=$RC)" "$(cat "$REPO/out")"; fi
+
+new_repo
+private_terms '# nothing yet' ''
+run_hook
+if [ "$RC" -eq 0 ] && sphinx_ran && [ -z "$(ls -A "$REPO/tmp")" ]; then ok "an empty list checks nothing and leaves no temporary file"; else bad "an empty list checks nothing (rc=$RC)" "$(cat "$REPO/out"; ls -A "$REPO/tmp")"; fi
 
 echo "syntax"
 if sh -n "$HOOK"; then ok "sh -n parses"; else bad "sh -n parses"; fi

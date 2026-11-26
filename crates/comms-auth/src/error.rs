@@ -39,9 +39,10 @@ impl AuthError {
         let has = |c: &str| has_code(d, c);
         if has("AADSTS65001") || has("AADSTS90094") || has("AADSTS65002") || has("AADSTS90008") {
             Some(
-                "Your organisation requires administrator approval for one or more requested \
-                 permissions. Ask your IT administrator to grant consent, or set `channels = \"off\"` \
-                 (or \"basic\") in the Comms config to request fewer permissions.",
+                "Your organisation requires administrator approval before Comms may sign you in. \
+                 Run `comms admin-consent` for a request you can send to your IT administrator. \
+                 If your organisation lets users approve apps themselves and only channel reading \
+                 is blocked, `channels = \"basic\"` (or \"off\") in the Comms config asks for less.",
             )
         } else if has("AADSTS700016") {
             Some("The application (client) ID was not found. Check `client_id` in the config.")

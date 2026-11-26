@@ -20,7 +20,7 @@ mod teams;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use comms_app::{AppHandle, CoreConfig};
 use comms_storage::Store;
 use comms_testkit::FakeProvider;
@@ -36,7 +36,10 @@ pub use signal::{signal_link, start_signal, valid_signal_account};
 #[cfg(feature = "slack")]
 pub use slack::{save_slack_token, slack_login, slack_login_browser, slack_workspace, start_slack};
 #[cfg(feature = "teams")]
-pub use teams::{explain_auth_error, login, make_session, start_graph, start_teams, teams_login};
+pub use teams::{
+    admin_consent_request, explain_auth_error, login, make_session, start_graph, start_teams,
+    teams_login,
+};
 
 /// What the frontend shows for the workspace: its name and an optional icon
 /// (PNG or JPEG bytes).
@@ -129,28 +132,26 @@ pub async fn start(settings: &Settings, say: impl Fn(&str)) -> Result<AppHandle>
     }
 }
 
-/// `comms login` (Teams only).
+/// `comms login`: sign in to Teams, whichever app `provider` starts with
+/// (the others sign in with `slack-login` and `signal-link`).
 pub async fn login_command(
     settings: &Settings,
     device_code: bool,
     say: impl Fn(&str),
 ) -> Result<()> {
-    match settings.provider {
-        Backend::Teams => {
-            #[cfg(feature = "teams")]
-            return teams_login(settings, device_code, say).await;
-            #[cfg(not(feature = "teams"))]
-            return {
-                let _ = (device_code, say);
-                Err(not_compiled("Microsoft Teams", "teams"))
-            };
-        }
-        Backend::Signal => bail!("Signal does not use `login`; run `comms signal-link` instead."),
-        Backend::Slack => bail!(
-            "Slack does not use `login`; put your user token in COMMS_SLACK_TOKEN \
-             or the [slack] section (see docs/slack.md)."
-        ),
-    }
+    #[cfg(feature = "teams")]
+    return teams_login(settings, device_code, say).await;
+    #[cfg(not(feature = "teams"))]
+    return {
+        let _ = (settings, device_code, say);
+        Err(not_compiled("Microsoft Teams", "teams"))
+    };
+}
+
+/// `comms admin-consent`.
+#[cfg(not(feature = "teams"))]
+pub fn admin_consent_request(_settings: &Settings) -> Result<String> {
+    Err(not_compiled("Microsoft Teams", "teams"))
 }
 
 /// `comms signal-link`.
@@ -202,9 +203,7 @@ pub async fn start_demo_slack() -> Result<AppHandle> {
 pub async fn logout(settings: &Settings, wipe_cache: bool) -> Result<Vec<String>> {
     let mut done = Vec::new();
     #[cfg(feature = "teams")]
-    if settings.provider == Backend::Teams
-        && let Some(line) = teams::teams_logout(settings).await?
-    {
+    if let Some(line) = teams::teams_logout(settings).await? {
         done.push(line);
     }
     if wipe_cache {
@@ -273,8 +272,9 @@ mod tests {
         assert!(err.contains("`slack` feature"), "{err}");
     }
 
+    #[cfg(feature = "teams")]
     #[tokio::test]
-    async fn login_is_explained_for_backends_without_one() {
+    async fn login_signs_in_to_teams_whichever_app_starts_first() {
         let s = Settings {
             provider: Backend::Slack,
             ..Settings::default()
@@ -283,6 +283,6 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("COMMS_SLACK_TOKEN"), "{err}");
+        assert!(err.contains("client_id"), "{err}");
     }
 }

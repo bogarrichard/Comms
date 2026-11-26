@@ -197,7 +197,7 @@ mod tests {
         let file = dir.path().join("config.toml");
         std::fs::write(
             &file,
-            "# my notes\ntenant = \"bme.hu\"\n[poll]\nopen_secs = 20\n",
+            "# my notes\ntenant = \"contoso.onmicrosoft.com\"\n[poll]\nopen_secs = 20\n",
         )
         .unwrap();
         save_slack_token(&file, "xoxp-test-token-123").unwrap();
@@ -206,7 +206,7 @@ mod tests {
         let s = Settings::parse(&text).unwrap();
         assert_eq!(s.provider, crate::Backend::Slack);
         assert_eq!(s.slack.token.as_deref(), Some("xoxp-test-token-123"));
-        assert_eq!(s.tenant, "bme.hu");
+        assert_eq!(s.tenant, "contoso.onmicrosoft.com");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

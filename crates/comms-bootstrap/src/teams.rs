@@ -33,8 +33,8 @@ impl AccessTokenSource for SessionTokens {
     }
 }
 
-/// Build an authentication session from the settings (does not sign in).
-pub fn make_session(settings: &Settings) -> Result<Arc<Session>> {
+/// The sign-in configuration the settings describe.
+fn auth_config(settings: &Settings) -> Result<AuthConfig> {
     let Some(client_id) = settings.client_id.clone() else {
         bail!(
             "no client_id configured.\n\
@@ -44,9 +44,109 @@ pub fn make_session(settings: &Settings) -> Result<Arc<Session>> {
             Paths::discover()?.config_file.display()
         );
     };
-    let cfg = AuthConfig::new(client_id, settings.tenant.clone(), settings.scopes());
+    Ok(AuthConfig::new(
+        client_id,
+        settings.tenant.clone(),
+        settings.scopes(),
+    ))
+}
+
+/// Build an authentication session from the settings (does not sign in).
+pub fn make_session(settings: &Settings) -> Result<Arc<Session>> {
+    let cfg = auth_config(settings)?;
     let store = KeyringStore::new(&cfg.account_key())?;
     Ok(Arc::new(Session::new(cfg, Arc::new(store))?))
+}
+
+/// `comms admin-consent`: what an organisation's administrator needs to approve
+/// Comms, for the configured app registration and `channels` setting. Contains
+/// nothing but the config's own values, so it fits any organisation.
+pub fn admin_consent_request(settings: &Settings) -> Result<String> {
+    use comms_provider_msgraph::scopes::purpose;
+    use std::fmt::Write as _;
+
+    let cfg = auth_config(settings)?;
+    let url = cfg.admin_consent_url("http://localhost")?;
+    let graph: Vec<&str> = cfg
+        .scopes
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !matches!(*s, "openid" | "profile" | "offline_access"))
+        .collect();
+    let width = graph.iter().map(|s| s.len()).max().unwrap_or(0);
+
+    let mut out = String::new();
+    let w = &mut out;
+    writeln!(
+        w,
+        "Application:              Comms, a terminal client for Microsoft Teams"
+    )?;
+    writeln!(w, "Application (client) ID:  {}", cfg.client_id)?;
+    writeln!(
+        w,
+        "Source code:              {}",
+        env!("CARGO_PKG_REPOSITORY")
+    )?;
+    writeln!(
+        w,
+        "Kind:                     public client (desktop app), no client secret,"
+    )?;
+    writeln!(
+        w,
+        "                          delegated permissions only: it acts as the signed-in"
+    )?;
+    writeln!(
+        w,
+        "                          user and reaches only what that user can already see."
+    )?;
+    writeln!(
+        w,
+        "\nMicrosoft Graph delegated permissions (plus openid, profile, offline_access):"
+    )?;
+    for s in &graph {
+        let (what, admin) = purpose(s).unwrap_or(("", false));
+        let flag = if admin {
+            "  [always needs admin consent]"
+        } else {
+            ""
+        };
+        writeln!(w, "  {s:<width$}  {what}{flag}")?;
+    }
+    writeln!(
+        w,
+        "\nTo approve it for the whole organisation, an administrator who may grant"
+    )?;
+    writeln!(
+        w,
+        "tenant-wide consent opens this address and accepts. Afterwards the browser"
+    )?;
+    writeln!(
+        w,
+        "goes to a localhost page that does not load; that is expected.\n"
+    )?;
+    writeln!(w, "  {url}")?;
+    writeln!(
+        w,
+        "\nTo approve it for one user only, grant the same delegated permissions with"
+    )?;
+    writeln!(
+        w,
+        "consentType \"Principal\" (Microsoft Graph: POST /oauth2PermissionGrants)."
+    )?;
+    writeln!(
+        w,
+        "\nIf the organisation prefers to own the registration: register a public client"
+    )?;
+    writeln!(
+        w,
+        "(redirect URI http://localhost under \"Mobile and desktop applications\", public"
+    )?;
+    writeln!(
+        w,
+        "client flows allowed), add and consent the permissions above, and give the user"
+    )?;
+    writeln!(w, "its client ID for the Comms config.")?;
+    Ok(out)
 }
 
 /// Sign in interactively. Prints instructions through `say`.
@@ -137,5 +237,39 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("client_id") && err.contains("--demo"), "{err}");
+    }
+
+    #[test]
+    fn admin_consent_request_lists_exactly_the_requested_permissions() {
+        let mut s = Settings {
+            client_id: Some("11111111-2222-3333-4444-555555555555".into()),
+            tenant: "contoso.onmicrosoft.com".into(),
+            channels: ChannelAccess::Off,
+            ..Settings::default()
+        };
+        let text = admin_consent_request(&s).unwrap();
+        assert!(
+            text.contains("11111111-2222-3333-4444-555555555555"),
+            "{text}"
+        );
+        assert!(
+            text.contains("/contoso.onmicrosoft.com/v2.0/adminconsent?"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Chat.Read ") && text.contains("ChatMessage.Send"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Channel") && !text.contains("[always"),
+            "{text}"
+        );
+
+        s.channels = ChannelAccess::Read;
+        let text = admin_consent_request(&s).unwrap();
+        assert!(
+            text.contains("ChannelMessage.Read.All") && text.contains("[always"),
+            "{text}"
+        );
     }
 }

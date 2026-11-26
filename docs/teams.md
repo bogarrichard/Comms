@@ -16,7 +16,9 @@ Comms reads and sends your Teams **chats** (1:1, group, meeting) and **team chan
    ```
 
    Or edit the file by hand: `client_id = "00000000-0000-0000-0000-000000000000"` (also settable with `COMMS_CLIENT_ID`).
-3. Sign in: `comms login` (browser) or `comms login --device-code` (over SSH, without a browser).
+3. Sign in: `comms login` (browser) or `comms login --device-code` (over SSH, without a browser). This signs in to Teams whichever app `provider` starts with.
+
+   If the sign-in page says your organisation requires administrator approval, run `comms admin-consent` and send its output to your IT helpdesk. See {ref}`admin-approval`.
 4. Start the client: `comms`.
 
 Tokens live in the operating system's keyring only. If no keyring is available, Comms fails closed instead of writing a token to disk.
@@ -32,6 +34,7 @@ Tokens live in the operating system's keyring only. If no keyring is available, 
 
 - Not yet validated against a live Microsoft tenant.
 - Reading **channel messages needs administrator consent** (`ChannelMessage.Read.All`). If your organisation blocks it, set `channels = "basic"` (list and post) or `"off"`, or `COMMS_CHANNELS`.
+- Organisations that turn off user consent must approve Comms before anyone can sign in (`comms admin-consent`).
 - Polling only, since there is no push without a server: the chat list every 60 s and the open conversation every 15 s (see `[poll]` in the config).
 - No editing, deleting, reactions, attachment download, presence or message search yet.
 - The Windows and macOS keyring paths are compile-gated but untested; Linux is the primary target.

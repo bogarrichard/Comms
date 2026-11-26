@@ -57,7 +57,7 @@ async fn mock_me(server: &MockServer) {
         .and(path("/me"))
         .and(header("authorization", "Bearer test-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "me-id", "displayName": "Alex Student", "userPrincipalName": "alex@edu.bme.hu"
+            "id": "me-id", "displayName": "Alex Student", "userPrincipalName": "alex@contoso.edu"
         })))
         .mount(server)
         .await;
@@ -828,4 +828,14 @@ async fn unsupported_operations_report_unsupported() {
         p.delete_message(&id, &id).await,
         Err(ProviderError::Unsupported(_))
     ));
+}
+
+#[test]
+fn every_requested_scope_is_explained_and_only_channel_reading_needs_an_admin() {
+    for s in scopes::BASE.iter().chain(scopes::CHANNELS_BASIC) {
+        let (_, admin) = scopes::purpose(s).unwrap_or_else(|| panic!("{s} has no purpose"));
+        assert!(!admin, "{s}");
+    }
+    assert!(scopes::purpose("ChannelMessage.Read.All").unwrap().1);
+    assert!(scopes::purpose("Chat.ReadWrite").is_none());
 }

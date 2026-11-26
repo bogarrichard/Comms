@@ -50,6 +50,24 @@ pub mod scopes {
     ];
     /// Read channel messages (**admin consent required**).
     pub const CHANNELS_READ: &[&str] = &["ChannelMessage.Read.All"];
+
+    /// What Comms uses a scope for, and whether Microsoft always requires an
+    /// administrator to approve it (an organisation can require that for any).
+    pub fn purpose(scope: &str) -> Option<(&'static str, bool)> {
+        Some(match scope {
+            "openid" | "profile" => ("sign in", false),
+            "offline_access" => ("stay signed in between runs", false),
+            "User.Read" => ("read the signed-in user's own name and address", false),
+            "Chat.ReadBasic" => ("list the user's chats", false),
+            "Chat.Read" => ("read messages in the user's chats", false),
+            "ChatMessage.Send" => ("send messages in the user's chats", false),
+            "Team.ReadBasic.All" => ("list the teams the user has joined", false),
+            "Channel.ReadBasic.All" => ("list the channels of those teams", false),
+            "ChannelMessage.Send" => ("post in those channels", false),
+            "ChannelMessage.Read.All" => ("read messages in those channels", true),
+            _ => return None,
+        })
+    }
 }
 
 pub struct MsGraphProvider {
